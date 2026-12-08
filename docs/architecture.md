@@ -43,6 +43,13 @@
    after name resolution), the port (80, 443, 8080, 8443), and the speed and volume limits, then opens the real connection.
    See `relay/README.md` for the full list.
 
+   The page opens no connection until the guest sends something the relay would carry, and it does not reconnect by itself when the
+   relay closes an idle connection (the relay does so after 5 minutes without traffic): the next DNS question or SYN of the guest
+   wakes it (the first packet is dropped and the guest repeats it within seconds). After a failure the page waits 30 s, doubling up to
+   10 min, and dials again only if the guest asked for the network meanwhile. When the relay refuses the tab (too many connections
+   from one address, daily amount used up) or is switched off, the network line of the page says so in a sentence and the page route
+   keeps web pages working; a refusal also counts the other tabs of the same browser (through a BroadcastChannel) to name the likely cause.
+
    **Page route** (used without a relay, or while the relay is down or switched off). Only what a web page can do:
    * guest TCP to port 80 or 8080: the stack ends the connection, parses the guest's HTTP request and performs it with `fetch()` in
      the browser (upgraded to https when `emulator.network.upgrade` is set), then streams the answer back to the guest as an HTTP

@@ -6,11 +6,12 @@
    "title": "This web page",
    "items": [
     {
-     "name": "Demo page (HTML, CSS, JavaScript) and in-page network stack",
+     "name": "Demo page and its network stack (index.html, legal.html, css/, js/ including js/nitronet64.js and js/nitrotls.js)",
      "licence": "MIT",
      "role": "page around the emulator",
-     "source": "the engine repository (web/, net/)",
-     "text": "legal/LICENSE.txt"
+     "source": "the engine repository (web/, net/): https://github.com/nitroos-org/web-demo",
+     "text": "legal/LICENSE.txt",
+     "notes": "Copyright (c) 2026 Tomas Srnka <tomas.srnka@gmail.com>. The page files on this site are also their own source."
     },
     {
      "name": "fzstd (zstd decoder in JavaScript)",
@@ -19,6 +20,14 @@
      "role": "unpacks the saved PC state after the download; file umd/index.js of the package, unchanged, inside js/adapter-bochs.js",
      "source": "https://github.com/101arrowz/fzstd",
      "text": "legal/fzstd-LICENSE.txt"
+    },
+    {
+     "name": "NitroOS network relay (the server software; it runs on the relay server and is not served by this site)",
+     "licence": "MIT",
+     "role": "carries the connections of the PC inside when the relay route is used",
+     "source": "the engine repository (relay/): https://github.com/nitroos-org/web-demo",
+     "text": "legal/LICENSE.txt",
+     "notes": "Copyright (c) 2026 Tomas Srnka <tomas.srnka@gmail.com>. Its third-party packages (ws, ipaddr.js, wisp-js) keep their own licences, see THIRD-PARTY.md in the repository."
     }
    ]
   },

@@ -61,9 +61,14 @@
   // Wisp packet: type (1 byte), stream id (4 bytes, little-endian), payload. 1 CONNECT (stream type 1 TCP / 2 UDP, port LE16, host name),
   // 2 DATA, 3 CONTINUE (LE32: packets the client may still send on a TCP stream), 4 CLOSE (reason), 5 INFO (version 2 servers; ignored).
   class Wisp {
-    constructor(url, cb, tokenUrl) { this.url = url; this.tokenUrl = tokenUrl || null; this.cb = cb || {}; this.ws = null; this.up = false; this.streams = new Map(); this.nextId = 1; this.credit0 = 0; this.retry = 0; this.want = false; this.timer = 0; this.bytesIn = 0; this.bytesOut = 0; this.lastError = null; }
-    start() { this.want = true; this.dial(); }
-    stop() { this.want = false; clearTimeout(this.timer); this.timer = 0; if (this.ws) try { this.ws.close(); } catch (e) {} this.down('switched off'); }
+    constructor(url, cb, tokenUrl) { this.url = url; this.tokenUrl = tokenUrl || null; this.cb = cb || {}; this.ws = null; this.up = false; this.streams = new Map(); this.nextId = 1; this.credit0 = 0; this.retry = 0; this.want = false; this.timer = 0; this.bytesIn = 0; this.bytesOut = 0; this.lastError = null;
+      // held: the relay closed an idle connection; no new one until the PC inside sends something that needs it (wake). demand: the PC asked
+      // since the last dial. nextOk: no dial before this time (back-off after a failure). otherTabs: tabs of this browser running the demo
+      this.held = false; this.demand = false; this.nextOk = 0; this.otherTabs = 0; this.bc = null; this.tabQ = null;
+      try { if (root.BroadcastChannel) { this.bc = new root.BroadcastChannel('nitro-demo-tabs'); this.bc.onmessage = e => { const m = e.data || {}; if (m.q) this.bc.postMessage({ a: m.q }); else if (m.a && this.tabQ && m.a === this.tabQ.id) this.tabQ.n++; }; } } catch (e) { this.bc = null; }
+    }
+    start() { this.want = true; this.held = false; this.dial(); }
+    stop() { this.want = false; this.held = false; clearTimeout(this.timer); this.timer = 0; if (this.ws) try { this.ws.close(); } catch (e) {} this.down('switched off'); }
     async token() {                                                            // the relay hands out a short-lived token for this address and asks for a little work (it keeps other programs' clients out)
       const r = await fetch(this.tokenUrl, { credentials: 'omit', cache: 'no-store' }), j = await r.json();
       if (!j.token) throw new Error(j.error || 'no token');
@@ -76,28 +81,39 @@
     }
     async dial() {
       if (!this.want || this.ws || this.dialing) return;
-      let q = '';
-      if (this.tokenUrl) { this.dialing = true; try { q = await this.token(); } catch (e) { this.dialing = false; this.lastError = 'no token (' + String(e && e.message || e) + ')'; return this.again(); } this.dialing = false; if (!this.want) return; }
+      let q = ''; this.demand = false; this.gotToken = !this.tokenUrl;
+      if (this.tokenUrl) { this.dialing = true; try { q = await this.token(); } catch (e) { this.dialing = false; this.lastError = 'no token (' + String(e && e.message || e) + ')'; this.again(); if (this.cb.state) this.cb.state(false, this.lastError); return; } this.dialing = false; this.gotToken = true; if (!this.want) return; }
       let ws; try { ws = new WebSocket(this.url + q); } catch (e) { this.lastError = String(e && e.message || e); return this.again(); }
       ws.binaryType = 'arraybuffer'; this.ws = ws;
       ws.onmessage = ev => { if (ev.data instanceof ArrayBuffer) this.packet(new Uint8Array(ev.data)); };
       ws.onclose = ev => {
         if (this.ws !== ws) return; this.ws = null;
-        // The relay closes a connection that carried nothing for 5 minutes. That is not a fault: when a working connection with no open
-        // stream ends, dial again at once and say "connecting", not "the relay does not answer". A real fault shows at that dial.
-        if (this.up && !this.streams.size && this.want && !this.timer) { this.lastError = null; this.down('idle'); this.retry = 0; this.timer = setTimeout(() => { this.timer = 0; this.dial(); }, 300); if (this.timer.unref) this.timer.unref(); return; }
-        this.lastError = 'closed' + (ev && ev.code ? ' (' + ev.code + (ev.reason ? ' ' + ev.reason : '') + ')' : ''); this.down(this.lastError); this.again();
+        // The relay closes a connection that carried nothing for 5 minutes. That is not a fault, and the page does NOT dial again by itself:
+        // the next connection opens when the PC inside sends something that needs the relay (wake). An idle or hidden tab holds no connection,
+        // so it never takes one of the few connections the relay allows per address.
+        if (this.up && !this.streams.size && this.want && !this.timer) { this.lastError = null; this.retry = 0; this.nextOk = 0; this.held = true; this.down('idle'); return; }
+        // A dial that never came up although the relay gave a token: the relay refused the WebSocket (it answers the upgrade with 429/503:
+        // connections per address, connection rate, daily amount, full). The browser does not show that status, so say what is likely.
+        const wasUp = this.up, refused = !wasUp && this.gotToken;
+        this.lastError = refused ? 'refused' : 'closed' + (ev && ev.code ? ' (' + ev.code + (ev.reason ? ' ' + ev.reason : '') + ')' : ''); this.held = false; this.down(this.lastError); this.again();
+        if (!wasUp) { if (refused) this.countTabs(); else if (this.cb.state) this.cb.state(false, this.lastError); }
       };
       ws.onerror = () => { this.lastError = 'could not connect'; };
     }
-    again() { if (!this.want || this.timer) return; const d = Math.min(60000, 3000 * Math.pow(2, this.retry++)); this.timer = setTimeout(() => { this.timer = 0; this.dial(); }, d); if (this.timer.unref) this.timer.unref(); }
+    // after a failure: wait at least 30 s, doubling up to 10 min, and dial again only if the PC inside asked for the network meanwhile
+    again() { if (!this.want || this.timer) return; const d = Math.min(600000, 30000 * Math.pow(2, this.retry++)); this.nextOk = Date.now() + d; this.timer = setTimeout(() => { this.timer = 0; if (this.demand) this.dial(); }, d); if (this.timer.unref) this.timer.unref(); }
+    // the PC inside sent something the relay would carry while it is not up: dial now, or when the back-off allows
+    wake() { this.demand = true; if (!this.want || this.ws || this.dialing || this.timer) return; const w = this.nextOk - Date.now(); if (w > 0) { this.timer = setTimeout(() => { this.timer = 0; this.dial(); }, w); if (this.timer.unref) this.timer.unref(); } else this.dial(); }
+    // how many other tabs of this browser run the demo (each asks the relay for its own connection): asked once after a refusal
+    countTabs() { const done = () => { this.otherTabs = this.tabQ ? this.tabQ.n : 0; this.tabQ = null; if (this.cb.state) this.cb.state(false, this.lastError); };
+      if (!this.bc) return done(); this.tabQ = { id: Math.random().toString(36).slice(2), n: 0 }; try { this.bc.postMessage({ q: this.tabQ.id }); } catch (e) {} setTimeout(done, 500); }
     down(why) { const was = this.up; this.up = false; clearInterval(this.alive); this.alive = 0; const all = Array.from(this.streams.values()); this.streams.clear(); for (const st of all) st.cb.close(0x03); if (was && this.cb.state) this.cb.state(false, why); }
     packet(p) {
       if (p.length < 5) return;
       const type = p[0], id = (p[1] | (p[2] << 8) | (p[3] << 16) | (p[4] << 24)) >>> 0, body = p.subarray(5);
       if (type === 3 && body.length >= 4) {
         const n = (body[0] | (body[1] << 8) | (body[2] << 16) | (body[3] << 24)) >>> 0;
-        if (id === 0) { this.credit0 = n; if (!this.up) { this.up = true; this.retry = 0; this.keepAlive(); if (this.cb.state) this.cb.state(true); } return; }
+        if (id === 0) { this.credit0 = n; if (!this.up) { this.up = true; this.retry = 0; this.held = false; this.nextOk = 0; this.lastError = null; this.keepAlive(); if (this.cb.state) this.cb.state(true); } return; }
         const st = this.streams.get(id); if (st) { st.credit = n; this.flush(st); }
       } else if (type === 2) { const st = this.streams.get(id); if (st) { this.bytesIn += body.length; st.cb.data(body); } }
       else if (type === 4) { const st = this.streams.get(id); if (st) { this.streams.delete(id); st.cb.close(body[0] || 1); } }
@@ -188,6 +204,9 @@
     log(s) { if (this.o.log) this.o.log(s); }
     setRelay(on) { if (!this.relay) return; this.relayOn = !!on; this.netNote = null; if (on) this.relay.start(); else this.relay.stop(); if (this.o.onRoute) this.o.onRoute(); }
     relayUp() { return !!(this.relay && this.relayOn && this.relay.up); }
+    // a guest packet the relay would carry: when the relay is not up, wake it; true = drop the packet (the relay closed an idle connection and
+    // is dialing again: the guest sends its DNS question or SYN again within seconds, then through the relay)
+    relayHold() { const R = this.relay; if (!R || !this.relayOn || R.up) return false; R.wake(); return R.held; }
     extUp() { return !!(this.ext && this.ext.up && this.tlsAu); }
     route() { return this.relayUp() ? 'relay' : this.extUp() ? 'ext' : 'page'; }
     armTimer() { if (!this.timer && this.conns.size) { this.timer = setInterval(() => { this.tick(); if (!this.conns.size) { clearInterval(this.timer); this.timer = 0; } }, 100); if (this.timer.unref) this.timer.unref(); } }
@@ -292,7 +311,7 @@
       if (b.length < 8) return;
       const sp = be16(b, 0), dp = be16(b, 2), data = b.subarray(8, be16(b, 4));
       if (dp === 67) return this.dhcp(data);
-      if (dp === 53) { if (this.relayUp() && ipStr(dst) === ipStr(GW_IP) && this.relayDns(src, dst, sp, data)) return; return this.dns(src, dst, sp, data); }
+      if (dp === 53) { if (ipStr(dst) === ipStr(GW_IP) && this.relayHold()) return; if (this.relayUp() && ipStr(dst) === ipStr(GW_IP) && this.relayDns(src, dst, sp, data)) return; return this.dns(src, dst, sp, data); }
       this.stats.udpDropped++;
     }
     udpOut(srcIp, sp, dstIp, dp, data, dstMac) {
@@ -373,6 +392,7 @@
       let c = this.conns.get(key);
       if (flags & 0x02 && !(flags & 0x10)) {                                    // SYN
         if (c && c.irs === seq) { this.tcpOut(c, 0x12, c.iss, null, c.synOpts); return; }   // repeated SYN
+        if (!privateHost(ipStr(dst)) && this.relayHold()) return;           // held relay: woken, the guest's next SYN goes through it
         const viaRelay = this.relayUp() && !privateHost(ipStr(dst));
         if (!viaRelay && !HTTP_PORTS.has(dp) && !(dp === TLS_PORT && this.tlsAu)) return this.rstFor(src, dst, b);
         let mss = 536, sackOk = false; for (let i = 20; i < off;) { const k = b[i]; if (k === 0) break; if (k === 1) { i++; continue; } if (k === 2) mss = be16(b, i + 2); if (k === 4) sackOk = true; i += b[i + 1] || 1; }
@@ -699,12 +719,17 @@
       };
       const extText = () => 'Web requests of the PC inside (http and https, any web site) are made by your browser through the NitroOS network extension and leave from your own computer, without your cookies or logins. Other programs (ssh, ftp, ping) cannot connect. https from inside ends in this page (it shows the PC a demo-only certificate); your browser then makes the real, verified https request. Names the PC looks up are sent to ' + who + '.';
       const extHint = () => !(st.ext && st.ext.present && st.tlsAu) ? '' : st.ext.blocked ? ' The NitroOS network extension is installed but blocked with its toolbar button: click it again to reach any web site from your own computer.' : '';
-      const relayWhy = () => { const e = (st.relay && st.relay.lastError) || ''; return /switched off/.test(e) ? 'relay-off' : /used up/.test(e) ? 'used-up' : 'fallback'; };
-      const state = () => !net.enabled ? 'off' : st.route() === 'relay' ? 'online' : (st.relay && st.relayOn) ? (st.relay.lastError ? relayWhy() : 'connecting') : 'online';
+      const relayWhy = () => { const e = (st.relay && st.relay.lastError) || ''; return e === 'refused' ? 'refused' : /switched off/.test(e) ? 'relay-off' : /used up/.test(e) ? 'used-up' : 'fallback'; };
+      const retryIn = () => { const s = st.relay ? Math.max(0, Math.round((st.relay.nextOk - Date.now()) / 1000)) : 0; return s > 0 ? 'in about ' + s + ' s' : 'now'; };
+      const refusedText = () => { const n = st.relay ? st.relay.otherTabs : 0; return 'Network: unavailable for this tab: the NitroOS relay server refused the connection. '
+        + (n > 0 ? 'The demo is open in ' + n + ' other tab' + (n > 1 ? 's' : '') + ' of this browser, and the relay allows only a few connections from one address: close the other tabs. '
+                 : 'The relay allows only a few connections from one address (the demo may be open in other tabs, windows or browsers on your network) and a daily amount per address. ')
+        + 'It tries again ' + retryIn() + ' when the PC inside needs the network. Until then only web pages work, through this browser. '; };
+      const state = () => !net.enabled ? 'off' : st.route() === 'relay' ? 'online' : (st.relay && st.relayOn) ? (st.relay.lastError ? relayWhy() : st.relay.held ? 'standby' : 'connecting') : 'online';
       const short = () => {
         if (!net.enabled) return 'Network: off';
         const r = st.route(); if (r === 'relay') return 'Network: on, through the NitroOS relay server';
-        if (st.relay && st.relayOn) { const w = state(); return w === 'connecting' ? 'Network: connecting to the NitroOS relay server (through this browser until then)' : w === 'relay-off' ? 'Network: on, through this browser (the NitroOS relay server is switched off)' : w === 'used-up' ? 'Network: on, through this browser (the relay\'s daily amount is used up)' : 'Network: on, through this browser for now (the NitroOS relay server does not answer)'; }
+        if (st.relay && st.relayOn) { const w = state(); return w === 'standby' ? 'Network: on, through the NitroOS relay server (connects again when the PC inside sends something)' : w === 'refused' ? 'Network: unavailable (the NitroOS relay server refused this tab; ' + ((st.relay.otherTabs | 0) > 0 ? 'the demo is open in ' + st.relay.otherTabs + ' other tab' + (st.relay.otherTabs > 1 ? 's' : '') : 'too many connections from your address or the daily amount is used up') + ')' : w === 'connecting' ? 'Network: connecting to the NitroOS relay server (through this browser until then)' : w === 'relay-off' ? 'Network: on, through this browser (the NitroOS relay server is switched off)' : w === 'used-up' ? 'Network: on, through this browser (the relay\'s daily amount is used up)' : 'Network: on, through this browser for now (the NitroOS relay server does not answer)'; }
         return 'Network: on, through this browser';
       };
       const text = () => text0() + (st.netNote && net.enabled ? ' ' + st.netNote.text : '');
@@ -712,6 +737,10 @@
         if (!net.enabled) return 'Network: off (cable unplugged).';
         const r = st.route();
         if (r === 'relay') return 'Network: on, through the NitroOS relay server. Connections of the PC inside (web sites, downloads) go from this page to that server and leave from ITS address, not yours. It sees which hosts and ports the PC contacts and how much is sent, not what is inside https; it keeps that with a shortened form of your address for 14 days.' + NN.relayOthers(st.o.relay) + ' Web ports only, limited speed.' + (st.o.relay && st.o.relay.ping ? ' ping works too: each echo is sent by the relay and the answer is the real one (the time includes the way from your browser to the relay); tracert does not work.' : '');
+        if (st.relay && st.relayOn && state() === 'standby') return 'Network: on, through the NitroOS relay server. Nothing was sent for 5 minutes, so the relay closed the connection; it connects again by itself as soon as the PC inside sends something (the first try may take a few seconds).';
+        if (st.relay && st.relayOn && state() === 'refused') return refusedText() + pageText() + extHint();
+        if (st.relay && st.relayOn && (state() === 'relay-off' || state() === 'used-up')) return (state() === 'relay-off' ? 'Network: unavailable through the NitroOS relay server: it is switched off at the moment. ' : 'Network: unavailable through the NitroOS relay server: the daily amount for your address (or the relay\'s own) is used up. ')
+          + 'It tries again ' + retryIn() + ' when the PC inside needs the network. Until then only web pages work, through this browser. ' + pageText() + extHint();
         const pre = (st.relay && st.relayOn) ? 'Network: on, through this browser for now (the NitroOS relay server does not answer' + (st.relay.lastError ? ': ' + st.relay.lastError : '') + '; trying again). ' : 'Network: on, through this browser. ';
         return pre + (r === 'ext' ? extText() : pageText() + extHint());
       };
@@ -733,7 +762,7 @@
       net.choose = c => { const m = c === 'relay' ? 'relay' : 'own'; if (m === 'relay' && !st.relay) return false; setMode(m); if (store) try { store.setItem('nitro-net-route', m); } catch (e) {} if (!net.enabled) net.setEnabled(true); paint2(); return true; };
       net.setOn = on => { net.setEnabled(!!on); paint2(); };
       let lastSig = ''; const paint2 = () => { paint1(); const s0 = net.status(), sig = JSON.stringify(s0); if (sig !== lastSig) { lastSig = sig; try { window.dispatchEvent(new CustomEvent('nitro-net', { detail: s0 })); } catch (e) {} } };
-      st.o.onRoute = paint2;
+      st.o.onRoute = paint2; setInterval(() => { if (st.relay && st.relayOn && st.relay.lastError && net.enabled) paint2(); }, 5000);   // the retry time in the line stays true
       btn.onclick = () => { net.setEnabled(!net.enabled); paint2(); }; d.append(t, btn);
       d.append(sel, more); paint2();
       const slot = document.getElementById('net-line-slot');                  // a page that has an element with this id gets the line there (never inside the stage)

@@ -579,7 +579,7 @@
     return A;
   };
 })();
-window.Nitro.adapters['bochs_3719e26aa0aa'] = window.Nitro.adapters.nitrobx;
+window.Nitro.adapters['bochs'] = window.Nitro.adapters.nitrobx;
 
 // ---- third-party code: fzstd 0.1.1 (https://github.com/101arrowz/fzstd), file umd/index.js of the npm package, unchanged between the two marker lines ----
 /*

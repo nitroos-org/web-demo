@@ -86,7 +86,7 @@ it. What remains possible is ordinary web traffic to any public site on the allo
    net/nitronet64.js too: it says "a shortened form of your address for 14 days".
 
 **Update:** copy `nitro-relay.mjs test-relay.mjs vendor` over
-`/opt/nitro-relay/`, `systemctl restart nitro-relay`, run step 6. Open connections drop; the page reconnects by itself. A config change
+`/opt/nitro-relay/`, `systemctl restart nitro-relay`, run step 6. Open connections drop; a page connects again when the PC inside next sends something (it holds no idle connection, and after a failure it waits 30 s, doubling to 10 min). A config change
 needs the same restart.
 **Switch off at once:** `touch /etc/nitro-relay/STOP` (remove the file to switch on again), or `systemctl stop nitro-relay`.
 **Watch:** `journalctl -u nitro-relay -f`; `systemctl kill -s USR1 nitro-relay` writes a `stats` line (connections, streams, bytes,

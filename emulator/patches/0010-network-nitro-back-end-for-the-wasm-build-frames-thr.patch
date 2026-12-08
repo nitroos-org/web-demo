@@ -1,0 +1,246 @@
+From b3d9e10c9587792934586df092b8f3405e3dec5c Mon Sep 17 00:00:00 2001
+From: Tomas Srnka <tomas.srnka@gmail.com>
+Date: Mon, 7 Dec 2026 03:01:19 +0000
+Subject: [PATCH 10/14] network: "nitro" back end for the wasm build (frames
+ through page rings)
+
+The guest NIC's frames travel through two rings in the wasm memory in the
+layout the demo page's network code already reads for its QEMU engine
+(nitro_net_shared/nitro_net_kick exports, length-prefixed frames,
+free-running head/tail counters, a wait flag for waking the page).
+Transmit appends and wakes the page with a worker message; receive is a
+1 ms guest-time poll that hands frames to the NIC while it can take them.
+---
+ bochs/iodev/network/Makefile.in  |   5 +-
+ bochs/iodev/network/eth_nitro.cc | 168 +++++++++++++++++++++++++++++++
+ bochs/plugin.cc                  |   3 +
+ bochs/plugin.h                   |   1 +
+ 4 files changed, 176 insertions(+), 1 deletion(-)
+ create mode 100644 bochs/iodev/network/eth_nitro.cc
+
+diff --git a/bochs/iodev/network/Makefile.in b/bochs/iodev/network/Makefile.in
+index 2dc366a..3239c58 100644
+--- a/bochs/iodev/network/Makefile.in
++++ b/bochs/iodev/network/Makefile.in
+@@ -51,7 +51,7 @@ top_builddir    = ../..
+ LIBTOOL=@LIBTOOL@
+ WIN32_DLL_IMPORT_LIBRARY=../../@WIN32_DLL_IMPORT_LIB@
+ 
+-NETLOW_OBJS = @NETLOW_OBJS@
++NETLOW_OBJS = @NETLOW_OBJS@ eth_nitro.o
+ 
+ NETMOD_LINK_OPTS = -lws2_32 -liphlpapi
+ NETMOD_LINK_OPTS_VCPP = ws2_32.lib iphlpapi.lib
+@@ -214,6 +214,9 @@ eth_vde.o: eth_vde.@CPP_SUFFIX@ ../../bochs.h ../../config.h ../../osdep.h \
+ eth_vnet.o: eth_vnet.@CPP_SUFFIX@ ../../bochs.h ../../config.h ../../osdep.h \
+  ../../logio.h ../../misc/bswap.h ../../plugin.h ../../extplugin.h \
+  ../../pc_system.h netmod.h netutil.h
++eth_nitro.o: eth_nitro.@CPP_SUFFIX@ ../../bochs.h ../../config.h ../../osdep.h \
++ ../../logio.h ../../misc/bswap.h ../../plugin.h ../../extplugin.h \
++ ../../pc_system.h netmod.h
+ eth_win32.o: eth_win32.@CPP_SUFFIX@ ../../bochs.h ../../config.h ../../osdep.h \
+  ../../logio.h ../../misc/bswap.h ../../plugin.h ../../extplugin.h \
+  ../../pc_system.h netmod.h
+diff --git a/bochs/iodev/network/eth_nitro.cc b/bochs/iodev/network/eth_nitro.cc
+new file mode 100644
+index 0000000..8b7723a
+--- /dev/null
++++ b/bochs/iodev/network/eth_nitro.cc
+@@ -0,0 +1,168 @@
++/////////////////////////////////////////////////////////////////////////
++//
++//  NitroOS browser demo prototype: network back end "nitro" for the wasm build.
++//  Copyright (C) 2026 NitroOS contributors
++//
++//  This library is free software; you can redistribute it and/or
++//  modify it under the terms of the GNU Lesser General Public
++//  License as published by the Free Software Foundation; either
++//  version 2 of the License, or (at your option) any later version.
++//
++//  This library is distributed in the hope that it will be useful,
++//  but WITHOUT ANY WARRANTY; without even the implied warranty of
++//  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++//  Lesser General Public License for more details.
++//
++/////////////////////////////////////////////////////////////////////////
++
++// The guest NIC's Ethernet frames travel through two rings in the WebAssembly memory, in the layout the demo page's network
++// code (js/nitronet64.js, NN.attachQemu) already reads for the QEMU engine; the page is not changed.
++//   int32 words at nitro_net_shared(): 0 magic, 1 ring bytes R (power of two), 2/3 tx ring address (lo/hi), 4/5 rx ring address,
++//   6 txHead (page), 7 txTail (emulator), 8 rxHead (emulator), 9 rxTail (page), 10 wait (page sets 1 before it sleeps),
++//   11 linkReq (page: 1 up, 2 down), 12 linkUp, 13 tx_frames, 14 tx_drops, 15 rx_frames, 16 rx_queued, 17 wakes.
++//   A frame in a ring: 32-bit little-endian length, the frame, padding to 4 bytes; head and tail are free-running byte counters.
++// tx (guest -> page): sendpkt() appends a frame; if the page set "wait", it is cleared and the page is woken (worker message
++// "netwake", which the page's adapter turns into Module.nitroNetWake()). rx (page -> guest): a 1 ms guest-time poll takes the
++// next frames when the NIC can take them. nitro_net_kick() (called by the page after it queued frames) is accepted; the poll
++// picks the frames up within 1 ms of guest time anyway.
++
++#define BX_PLUGGABLE
++
++#include "bochs.h"
++#include "plugin.h"
++#include "pc_system.h"
++#include "netmod.h"
++
++#if BX_NETWORKING && defined(__EMSCRIPTEN__)
++
++#include <emscripten.h>
++
++PLUGIN_ENTRY_FOR_NET_MODULE(nitro)
++{
++  if (mode == PLUGIN_PROBE) {
++    return (int)PLUGTYPE_NET;
++  }
++  return 0; // Success
++}
++
++#define LOG_THIS netdev->
++
++#define NITRO_NET_RING (256 * 1024)
++#define NITRO_NET_MAGIC 0x54454e4e  // "NNET"
++
++static volatile Bit32s nitro_net_words[32] __attribute__((aligned(64)));
++static Bit8u nitro_net_tx[NITRO_NET_RING] __attribute__((aligned(64)));
++static Bit8u nitro_net_rx[NITRO_NET_RING] __attribute__((aligned(64)));
++
++enum { W_MAGIC = 0, W_RING, W_TX, W_TXHI, W_RX, W_RXHI, W_TXHEAD, W_TXTAIL, W_RXHEAD, W_RXTAIL, W_WAIT, W_LINKREQ, W_LINKUP,
++       W_TXFRAMES, W_TXDROPS, W_RXFRAMES, W_RXQUEUED, W_WAKES };
++
++static Bit32u ld(int w) { return (Bit32u)__atomic_load_n(&nitro_net_words[w], __ATOMIC_SEQ_CST); }
++static void st(int w, Bit32u v) { __atomic_store_n(&nitro_net_words[w], (Bit32s)v, __ATOMIC_SEQ_CST); }
++
++static void ring_put(Bit8u *ring, Bit32u off, const Bit8u *src, unsigned n)
++{
++  Bit32u at = off & (NITRO_NET_RING - 1), first = NITRO_NET_RING - at;
++  if (first > n) first = n;
++  memcpy(ring + at, src, first);
++  if (n > first) memcpy(ring, src + first, n - first);
++}
++
++static void ring_get(const Bit8u *ring, Bit32u off, Bit8u *dst, unsigned n)
++{
++  Bit32u at = off & (NITRO_NET_RING - 1), first = NITRO_NET_RING - at;
++  if (first > n) first = n;
++  memcpy(dst, ring + at, first);
++  if (n > first) memcpy(dst + first, ring, n - first);
++}
++
++static int nitro_net_kicked;
++
++extern "C" EMSCRIPTEN_KEEPALIVE Bit32u nitro_net_shared(void)
++{
++  if (ld(W_MAGIC) != NITRO_NET_MAGIC) {
++    st(W_RING, NITRO_NET_RING);
++    st(W_TX, (Bit32u)(uintptr_t)nitro_net_tx); st(W_TXHI, 0);
++    st(W_RX, (Bit32u)(uintptr_t)nitro_net_rx); st(W_RXHI, 0);
++    st(W_LINKUP, 1);
++    st(W_MAGIC, NITRO_NET_MAGIC);
++  }
++  return (Bit32u)(uintptr_t)nitro_net_words;
++}
++
++extern "C" EMSCRIPTEN_KEEPALIVE void nitro_net_kick(void) { nitro_net_kicked = 1; }
++
++class bx_nitro_pktmover_c : public eth_pktmover_c {
++public:
++  bx_nitro_pktmover_c(const char *netif, const char *macaddr, eth_rx_handler_t rxh, eth_rx_status_t rxstat,
++                      logfunctions *netdev, const char *script);
++  virtual ~bx_nitro_pktmover_c() {}
++  void sendpkt(void *buf, unsigned io_len);
++private:
++  int rx_timer_index;
++  static void rx_timer_handler(void *);
++  void rx_timer(void);
++};
++
++class bx_nitro_locator_c : public eth_locator_c {
++public:
++  bx_nitro_locator_c(void) : eth_locator_c("nitro") {}
++protected:
++  eth_pktmover_c *allocate(const char *netif, const char *macaddr, eth_rx_handler_t rxh, eth_rx_status_t rxstat,
++                           logfunctions *netdev, const char *script) {
++    return (new bx_nitro_pktmover_c(netif, macaddr, rxh, rxstat, netdev, script));
++  }
++} bx_nitro_match;
++
++bx_nitro_pktmover_c::bx_nitro_pktmover_c(const char *netif, const char *macaddr, eth_rx_handler_t rxh, eth_rx_status_t rxstat,
++                                         logfunctions *netdev, const char *script)
++{
++  this->netdev = netdev;
++  this->rxh = rxh;
++  this->rxstat = rxstat;
++  nitro_net_shared();
++  this->rx_timer_index = DEV_register_timer(this, this->rx_timer_handler, 1000, 1, 1, "eth_nitro");
++  BX_INFO(("nitro network driver (page rings, %u bytes each)", NITRO_NET_RING));
++}
++
++void bx_nitro_pktmover_c::sendpkt(void *buf, unsigned io_len)
++{
++  Bit32u head = ld(W_TXHEAD), tail = ld(W_TXTAIL), need = 4 + ((io_len + 3) & ~3u);
++  if (NITRO_NET_RING - (tail - head) < need) { st(W_TXDROPS, ld(W_TXDROPS) + 1); return; }
++  Bit8u len[4] = { (Bit8u)io_len, (Bit8u)(io_len >> 8), (Bit8u)(io_len >> 16), (Bit8u)(io_len >> 24) };
++  ring_put(nitro_net_tx, tail, len, 4);
++  ring_put(nitro_net_tx, tail + 4, (const Bit8u *)buf, io_len);
++  st(W_TXTAIL, tail + need);
++  st(W_TXFRAMES, ld(W_TXFRAMES) + 1);
++  if (ld(W_WAIT)) {
++    st(W_WAIT, 0);
++    st(W_WAKES, ld(W_WAKES) + 1);
++    EM_ASM({ postMessage({ type: 'netwake' }); });
++  }
++}
++
++void bx_nitro_pktmover_c::rx_timer_handler(void *this_ptr)
++{
++  ((bx_nitro_pktmover_c *)this_ptr)->rx_timer();
++}
++
++void bx_nitro_pktmover_c::rx_timer(void)
++{
++  nitro_net_kicked = 0;
++  for (int k = 0; k < 8; k++) {   // a few frames per poll: a TCP window arrives in bursts
++    Bit32u head = ld(W_RXHEAD), tail = ld(W_RXTAIL);
++    if (head == tail) return;
++    if (!(this->rxstat(this->netdev) & BX_NETDEV_RXREADY)) return;
++    Bit8u l[4];
++    ring_get(nitro_net_rx, head, l, 4);
++    Bit32u len = l[0] | (l[1] << 8) | (l[2] << 16) | ((Bit32u)l[3] << 24), n = len;
++    Bit8u frame[BX_PACKET_BUFSIZE + 4];
++    if (n > sizeof(frame)) n = sizeof(frame);    // never more than a frame; the page sends Ethernet frames only
++    ring_get(nitro_net_rx, head + 4, frame, n);
++    st(W_RXHEAD, head + 4 + ((len + 3) & ~3u));
++    st(W_RXFRAMES, ld(W_RXFRAMES) + 1);
++    this->rxh(this->netdev, frame, n);
++  }
++}
++
++#endif /* BX_NETWORKING && __EMSCRIPTEN__ */
+diff --git a/bochs/plugin.cc b/bochs/plugin.cc
+index a385ed3..eb42bf7 100644
+--- a/bochs/plugin.cc
++++ b/bochs/plugin.cc
+@@ -1125,6 +1125,9 @@ plugin_t bx_builtin_plugins[] = {
+ #if BX_NETWORKING
+   BUILTIN_NET_PLUGIN_ENTRY(null),
+   BUILTIN_NET_PLUGIN_ENTRY(vnet),
++#ifdef __EMSCRIPTEN__
++  BUILTIN_NET_PLUGIN_ENTRY(nitro),
++#endif
+ #if BX_NETMOD_FBSD
+   BUILTIN_NET_PLUGIN_ENTRY(fbsd),
+ #endif
+diff --git a/bochs/plugin.h b/bochs/plugin.h
+index 5ce2f0b..f75e6c7 100644
+--- a/bochs/plugin.h
++++ b/bochs/plugin.h
+@@ -481,6 +481,7 @@ PLUGIN_ENTRY_FOR_SND_MODULE(win);
+ // network driver plugins
+ PLUGIN_ENTRY_FOR_NET_MODULE(fbsd);
+ PLUGIN_ENTRY_FOR_NET_MODULE(linux);
++PLUGIN_ENTRY_FOR_NET_MODULE(nitro);
+ PLUGIN_ENTRY_FOR_NET_MODULE(null);
+ PLUGIN_ENTRY_FOR_NET_MODULE(slirp);
+ PLUGIN_ENTRY_FOR_NET_MODULE(socket);
+-- 
+2.53.0
+

@@ -1,0 +1,29 @@
+From d8fa4f6a453ec978c52eb2a920cf218f3eb2554d Mon Sep 17 00:00:00 2001
+From: Tomas Srnka <tomas.srnka@gmail.com>
+Date: Sun, 6 Dec 2026 19:36:10 +0000
+Subject: [PATCH 07/14] hdimage: skip the r/o disk mtime check of a restored
+ redolog in the wasm build
+
+---
+ bochs/iodev/hdimage/hdimage.cc | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/bochs/iodev/hdimage/hdimage.cc b/bochs/iodev/hdimage/hdimage.cc
+index 76e65ba..9689299 100644
+--- a/bochs/iodev/hdimage/hdimage.cc
++++ b/bochs/iodev/hdimage/hdimage.cc
+@@ -2297,6 +2297,11 @@ bool coherency_check(device_image_t *ro_disk, redolog_t *redolog)
+   }
+   timestamp1 = ro_disk->get_timestamp();
+   timestamp2 = redolog->get_timestamp();
++#ifdef __EMSCRIPTEN__
++  // NitroOS prototype: in the browser the r/o disk is a lazily fetched file whose mtime is the page load time;
++  // the page checks the image by its sha256 instead
++  timestamp2 = 0;
++#endif
+   if (timestamp2 != 0) {
+     if (timestamp1 != timestamp2) {
+       sprintf(buffer, "%02d.%02d.%04d %02d:%02d:%02d", (timestamp2 >> 16) & 0x001f,
+-- 
+2.53.0
+

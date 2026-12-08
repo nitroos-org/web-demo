@@ -1,0 +1,33 @@
+{
+  "listen_host": "127.0.0.1",
+  "listen_port": 6001,
+  "path": "/wisp/",
+  "allowed_origins": ["https://demo.nitroos.org"],
+  "trust_proxy_from": ["127.0.0.1", "::1"],
+  "token": { "max_age_s": 120, "pow_bits": 12 },
+  "ports_allowed": [80, 443, 8080, 8443],
+  "dns_resolvers": ["1.1.1.1", "1.0.0.1"],
+  "limits": {
+    "conns_per_addr": 2,
+    "conns_new_per_addr_per_min": 12,
+    "conns_total": 200,
+    "streams_per_conn": 48,
+    "streams_per_host": 16,
+    "streams_new_per_conn_per_min": 600,
+    "down_bytes_per_s_per_conn": 1000000,
+    "up_bytes_per_s_per_conn": 250000,
+    "down_bytes_per_s_total": 25000000,
+    "bytes_per_day_per_addr": 2000000000,
+    "bytes_per_day_total": 150000000000,
+    "connect_timeout_s": 10,
+    "stream_idle_s": 120,
+    "conn_idle_s": 300,
+    "conn_max_age_s": 7200,
+    "udp_idle_s": 10
+  },
+  "ping": { "enabled": false, "per_addr_per_s": 2, "per_addr_per_min": 60, "per_addr_per_day": 3000, "total_per_s": 20, "concurrent_total": 16, "max_payload": 64, "timeout_s": 2, "command": "/usr/bin/ping" },
+  "kill_switch_file": "/etc/nitro-relay/STOP",
+  "log_addr": "truncate",
+  "extra_blocked_cidrs": [],
+  "allow_cidrs_for_testing": []
+}

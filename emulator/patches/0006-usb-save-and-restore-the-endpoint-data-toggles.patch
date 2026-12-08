@@ -1,0 +1,30 @@
+From 16539b2fab11fc31d29f278c6d71e64bc2a463fa Mon Sep 17 00:00:00 2001
+From: Tomas Srnka <tomas.srnka@gmail.com>
+Date: Sun, 6 Dec 2026 19:30:15 +0000
+Subject: [PATCH 06/14] usb: save and restore the endpoint data toggles
+
+---
+ bochs/iodev/usb/usb_common.cc | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/bochs/iodev/usb/usb_common.cc b/bochs/iodev/usb/usb_common.cc
+index 0aba551..9b16e05 100644
+--- a/bochs/iodev/usb/usb_common.cc
++++ b/bochs/iodev/usb/usb_common.cc
+@@ -805,6 +805,13 @@ void usb_device_c::register_state(bx_list_c *parent)
+   BXRS_DEC_PARAM_FIELD(list, interface, d.alt_iface);
+   BXRS_DEC_PARAM_FIELD(list, state, d.state);
+   BXRS_DEC_PARAM_FIELD(list, remote_wakeup, d.remote_wakeup);
++  // NitroOS prototype: keep the endpoint data toggles across save/restore (without them the restored HID tablet
++  // answers with "Packet Toggle indicator doesn't match" and the guest stops receiving pointer reports)
++  for (int ep = 0; ep < USB_MAX_ENDPOINTS; ep++) {
++    char name[16];
++    sprintf(name, "toggle%d", ep);
++    new bx_shadow_num_c(list, name, &d.endpoint_info[ep].toggle);
++  }
+   register_state_specific(parent);
+ }
+ 
+-- 
+2.53.0
+

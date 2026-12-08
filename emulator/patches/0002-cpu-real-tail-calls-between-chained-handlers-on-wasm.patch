@@ -1,0 +1,74 @@
+From f6e146af72a5d85bb2fc8cfa759f2a3b66d6a3d9 Mon Sep 17 00:00:00 2001
+From: Tomas Srnka <tomas.srnka@gmail.com>
+Date: Sun, 6 Dec 2026 17:51:00 +0000
+Subject: [PATCH 02/14] cpu: real tail calls between chained handlers on wasm
+ (musttail), bounded trace linking without them
+
+---
+ bochs/cpu/cpu.cc |  5 +++++
+ bochs/cpu/cpu.h  | 19 +++++++++++++++++--
+ 2 files changed, 22 insertions(+), 2 deletions(-)
+
+diff --git a/bochs/cpu/cpu.cc b/bochs/cpu/cpu.cc
+index 41ab242..38f5bcb 100644
+--- a/bochs/cpu/cpu.cc
++++ b/bochs/cpu/cpu.cc
+@@ -337,7 +337,12 @@ void BX_CPP_AttrRegparmN(1) BX_CPU_C::linkTrace(bxInstruction_c *i)
+     return;
+ #endif
+ 
++#if defined(__EMSCRIPTEN__) && !defined(__wasm_tail_call__)
++// NitroOS prototype: without wasm tail calls every linked trace nests wasm frames on the browser's stack
++#define BX_HANDLERS_CHAINING_MAX_LINK_DEPTH 16
++#else
+ #define BX_HANDLERS_CHAINING_MAX_LINK_DEPTH 1000
++#endif
+ 
+   // do not allow extreme trace link depth / avoid host stack overflow
+   // (could happen with badly compiled instruction handlers)
+diff --git a/bochs/cpu/cpu.h b/bochs/cpu/cpu.h
+index 695c549..fe3e9e9 100644
+--- a/bochs/cpu/cpu.h
++++ b/bochs/cpu/cpu.h
+@@ -5989,10 +5989,18 @@ class bxInstruction_c;
+   BX_CPU_THIS_PTR icount++;                            \
+ }
+ 
++// NitroOS prototype: on wasm with the tail-call feature, force real tail calls between chained handlers
++// (otherwise every chained instruction adds a wasm frame and trace linking overflows the browser's stack)
++#if defined(__wasm_tail_call__) && defined(__clang__)
++#define BX_MUSTTAIL __attribute__((musttail))
++#else
++#define BX_MUSTTAIL
++#endif
++
+ #define BX_EXECUTE_INSTRUCTION(i) {                    \
+   BX_INSTR_BEFORE_EXECUTION(BX_CPU_ID, (i));           \
+   RIP += (i)->ilen();                                  \
+-  return BX_CPU_CALL_METHOD(i->execute1, (i));         \
++  BX_MUSTTAIL return BX_CPU_CALL_METHOD(i->execute1, (i)); \
+ }
+ 
+ #define BX_NEXT_TRACE(i) {                             \
+@@ -6004,10 +6012,17 @@ class bxInstruction_c;
+ #define linkTrace(i)
+ #endif
+ 
++#if BX_ENABLE_TRACE_LINKING
+ #define BX_LINK_TRACE(i) {                             \
+   BX_COMMIT_INSTRUCTION(i);                            \
+-  return linkTrace(i);                                 \
++  BX_MUSTTAIL return linkTrace(i);                     \
+ }
++#else
++#define BX_LINK_TRACE(i) {                             \
++  BX_COMMIT_INSTRUCTION(i);                            \
++  return;                                              \
++}
++#endif
+ 
+ #define BX_NEXT_INSTR(i) {                             \
+   BX_COMMIT_INSTRUCTION(i);                            \
+-- 
+2.53.0
+

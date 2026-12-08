@@ -1,0 +1,20 @@
+NitroOS browser demo engine
+Copyright (c) 2026 Tomas Srnka <tomas.srnka@gmail.com>
+
+Our own code (the page, the in-page network stack, the relay, the scripts and the documentation) is under the licence in LICENSE.
+Each of our files carries an SPDX-License-Identifier line; files that cannot carry a comment are covered by REUSE.toml.
+The one place that names the licence of our own code is that SPDX line together with LICENSE; tools/set-licence.sh changes them together.
+
+Our patches to Bochs (emulator/patches) are under the GNU Lesser General Public License, version 2.1 or (at your option) any later version,
+the licence of Bochs: LICENSES/LGPL-2.1-or-later.txt.
+
+This repository contains, unmodified, third-party code under its own licences:
+  fzstd 0.1.1           MIT  (inside web/js/adapter-bochs.js)                     Copyright (c) 2020 Arjun Barrett
+  wisp-js 0.5.4         LGPL-3.0-or-later (relay/vendor/wisp-js)                  MercuryWorkshop
+  ws 8.23.1             MIT  (relay/vendor/node_modules/ws)                       Einar Otto Stangvik, Arnout Kazemier, Luigi Pinca and contributors
+  ipaddr.js 2.5.0       MIT  (relay/vendor/node_modules/ipaddr.js)                whitequark
+The built emulator additionally contains Emscripten's runtime (MIT / NCSA), musl libc (MIT) and zlib (Zlib); the Bochs BIOS and VGA BIOS
+that go with it are LGPL-2.1-or-later.
+Origins, versions and licence texts: THIRD-PARTY.md and LICENSES/.
+
+Bochs is the work of the Bochs project and its contributors. NitroOS is built on ReactOS, the work of the ReactOS developers.

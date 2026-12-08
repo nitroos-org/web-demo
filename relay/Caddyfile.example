@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Tomas Srnka <tomas.srnka@gmail.com>
+# TLS front of the relay: Caddy obtains and renews the certificate by ACME (Let's Encrypt) for the host name below.
+# Replace relay.example.org with the relay's real host name (its A/AAAA records must point at this server before Caddy starts).
+relay.example.org {
+	# only the relay's path and its token; everything else is a plain 404 from Caddy itself
+	@relay path /wisp/ /wisp/token /wisp/ping /healthz
+	handle @relay {
+		reverse_proxy 127.0.0.1:6001 {
+			# Caddy sets X-Forwarded-For to the address it saw; the relay believes the LAST entry, only from 127.0.0.1
+			flush_interval -1
+		}
+	}
+	handle {
+		respond "Not found" 404
+	}
+	# no access log by Caddy: the relay writes its own short lines (shortened source address, no payload)
+	log {
+		output discard
+	}
+}

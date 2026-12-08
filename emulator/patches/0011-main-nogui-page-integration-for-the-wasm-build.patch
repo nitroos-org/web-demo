@@ -1,0 +1,133 @@
+From ad6bd1143eb51d591adfcb75356817102e0f4cfb Mon Sep 17 00:00:00 2001
+From: Tomas Srnka <tomas.srnka@gmail.com>
+Date: Mon, 7 Dec 2026 03:05:27 +0000
+Subject: [PATCH 11/14] main, nogui: page integration for the wasm build
+
+Pause and resume of the slice loop (Module.nitroPaused, Module.nitroKick)
+with nitro_clock_resume() so the paused time is not guest time; wheel
+events in the input queue (type 4, at the last absolute position);
+nitro_gunzip() (zlib, NITRO_ZLIB) for the page's gzip disk pieces, which
+the worker reads synchronously inside a disk read.
+---
+ bochs/gui/nogui.cc | 25 ++++++++++++++++++++++++-
+ bochs/main.cc      | 22 ++++++++++++++++++----
+ 2 files changed, 42 insertions(+), 5 deletions(-)
+
+diff --git a/bochs/gui/nogui.cc b/bochs/gui/nogui.cc
+index a5dfc72..8a09022 100644
+--- a/bochs/gui/nogui.cc
++++ b/bochs/gui/nogui.cc
+@@ -72,6 +72,23 @@ IMPLEMENT_GUI_PLUGIN_CODE(nogui)
+ #ifdef __EMSCRIPTEN__
+ #include <emscripten.h>
+ #define NITRO_EXPORT extern "C" EMSCRIPTEN_KEEPALIVE
++#ifdef NITRO_ZLIB
++#include <zlib.h>
++// gunzip for the page's disk pieces: the worker reads a piece with a synchronous request inside a disk read, where no
++// asynchronous DecompressionStream can run. Returns the number of bytes written to dst, or -1.
++NITRO_EXPORT int nitro_gunzip(const Bit8u *src, int srclen, Bit8u *dst, int dstcap)
++{
++  z_stream s;
++  memset(&s, 0, sizeof(s));
++  if (inflateInit2(&s, 16 + MAX_WBITS) != Z_OK) return -1;
++  s.next_in = (Bytef *) src; s.avail_in = (uInt) srclen;
++  s.next_out = dst; s.avail_out = (uInt) dstcap;
++  int r = inflate(&s, Z_FINISH);
++  int n = (int) s.total_out;
++  inflateEnd(&s);
++  return (r == Z_STREAM_END) ? n : -1;
++}
++#endif
+ #else
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+@@ -88,11 +105,12 @@ struct nitro_fb_hdr {
+ #define NITRO_QLEN 256
+ struct nitro_inq {
+   volatile Bit32u head, tail;
+-  volatile Bit32s ev[NITRO_QLEN][4];   // type (1 key, 2 absolute pointer, 3 relative pointer), a, b, c
++  volatile Bit32s ev[NITRO_QLEN][4];   // type (1 key, 2 absolute pointer, 3 relative pointer, 4 wheel), a, b, c
+ };
+ static nitro_fb_hdr *nitro_hdr = NULL;
+ static Bit8u *nitro_pixels = NULL;
+ static nitro_inq nitro_q;
++static int nitro_absx, nitro_absy, nitro_buttons;   // last absolute pointer event (for wheel events)
+ #ifndef __EMSCRIPTEN__
+ static int nitro_cmd_fd = -1;
+ static char nitro_cmd_buf[4096];
+@@ -229,9 +247,14 @@ static void nitro_handle_input(void)
+       DEV_kbd_gen_scancode((Bit32u) a | (b ? 0 : BX_KEY_RELEASED));
+     } else if (t == 2 && nitro_hdr != NULL && nitro_hdr->width > 1 && nitro_hdr->height > 1) {
+       int x = a * 0x7fff / (int) (nitro_hdr->width - 1), y = b * 0x7fff / (int) (nitro_hdr->height - 1);
++      nitro_absx = x; nitro_absy = y; nitro_buttons = c;
+       DEV_mouse_motion(x, y, 0, (unsigned) c, 1);
+     } else if (t == 3) {
++      nitro_buttons = c;
+       DEV_mouse_motion(a, b, 0, (unsigned) c, 0);
++    } else if (t == 4) {
++      // wheel: a = notches (positive = away from the user), at the last absolute position with the last buttons
++      DEV_mouse_motion(nitro_absx, nitro_absy, a, (unsigned) nitro_buttons, 1);
+     }
+     __atomic_store_n(&nitro_q.tail, nitro_q.tail + 1, __ATOMIC_RELEASE);
+   }
+diff --git a/bochs/main.cc b/bochs/main.cc
+index 453433e..d11efa8 100644
+--- a/bochs/main.cc
++++ b/bochs/main.cc
+@@ -1037,7 +1037,7 @@ bool load_and_init_display_lib(void)
+ #define NC_MIN_USEC 2000         // smaller lags are noise
+ #define NC_STEP_USEC 50000       // at most this much guest time is added per call
+ #define NC_MAXLAG_USEC 1000000   // a lag beyond this is dropped
+-static Bit64u nc_host0, nc_guest0, nc_ips;
++static Bit64u nc_host0, nc_guest0, nc_ips, nc_last_host;
+ static int nc_state;             // 0 = not decided yet, 1 = on, 2 = off
+ Bit64u nitro_clock_added_usec, nitro_clock_dropped_usec;
+ void nitro_clock_sync(void)
+@@ -1049,6 +1049,7 @@ void nitro_clock_sync(void)
+     if (nc_state == 2) return;
+   }
+   Bit64u host = bx_get_realtime64_usec(), guest = bx_pc_system.time_usec();
++  nc_last_host = host;
+   if (!nc_host0) { nc_host0 = host; nc_guest0 = guest; return; }
+   Bit64s lag = (Bit64s)(host - nc_host0) - (Bit64s)(guest - nc_guest0);
+   if (lag > NC_MAXLAG_USEC) {
+@@ -1062,8 +1063,13 @@ void nitro_clock_sync(void)
+   nitro_clock_added_usec += step;
+   while (ticks) { Bit32u n = (Bit32u)(ticks > 0x40000000 ? 0x40000000 : ticks); BX_TICKN(n); ticks -= n; }
+ }
+-// after a pause of the page: take a new host reference at the next call
+-void nitro_clock_rebase(void) { nc_host0 = 0; }
++// after a pause of the page: the host time since the last call is not guest time (for the slowdown timer neither);
++// take a new host reference at the next call
++void nitro_clock_rebase(void)
++{
++  if (nc_host0) bx_slowdown_timer.skip_host_time(bx_get_realtime64_usec() - nc_last_host);
++  nc_host0 = 0;
++}
+ // The clock policy is part of this build, not of the configuration: before the hardware is set up, force sync=slowdown (the
+ // other modes let an idle guest's clock race ahead: the RTC periodic interrupt the guest counts runs on instruction ticks), and
+ // on a restore keep the ips the state was saved with (its timers and the guest's TSC calibration are in ticks of that ips),
+@@ -1122,11 +1128,19 @@ extern "C" EMSCRIPTEN_KEEPALIVE int nitro_slice(void)
+ #endif
+   return 1;
+ }
++// Module.nitroPaused stops the slices (the page's pause button, a hidden page); Module.nitroKick() then starts them again.
+ EM_JS(void, nitro_start_loop, (void), {
+   const ch = new MessageChannel();
+-  ch.port1.onmessage = () => { if (_nitro_slice()) ch.port2.postMessage(0); };
++  ch.port1.onmessage = () => {
++    if (Module.nitroPaused) { Module.nitroKick = () => { Module.nitroKick = null; ch.port2.postMessage(0); }; return; }
++    if (_nitro_slice()) ch.port2.postMessage(0);
++  };
+   ch.port2.postMessage(0);
+ });
++#ifdef NITRO_CLOCK
++// after a pause: the paused time is not guest time
++extern "C" EMSCRIPTEN_KEEPALIVE void nitro_clock_resume(void) { nitro_clock_rebase(); }
++#endif
+ #endif
+ 
+ int bx_begin_simulation(int argc, char *argv[])
+-- 
+2.53.0
+

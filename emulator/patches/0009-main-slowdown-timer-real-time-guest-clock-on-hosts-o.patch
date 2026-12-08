@@ -1,0 +1,198 @@
+From 3c53c6a9258fcc09e1615b9c5a2108767d829ca2 Mon Sep 17 00:00:00 2001
+From: Tomas Srnka <tomas.srnka@gmail.com>
+Date: Mon, 7 Dec 2026 02:45:57 +0000
+Subject: [PATCH 09/14] main, slowdown timer: real-time guest clock on hosts of
+ any speed (NITRO_CLOCK)
+
+With clock sync=slowdown Bochs holds the guest back when it runs ahead of
+the host clock. Add the other half: when the emulator runs slower than the
+configured ips, add the missing guest time as idle ticks between traces,
+so all timers and the TSC follow the host clock. ips becomes only the
+unit of guest time; a saved state restores correctly on any host speed.
+
+The clock policy belongs to the build: sync is forced to slowdown (the
+other modes let an idle guest's clock race ahead), and a restore keeps
+the ips the state was saved with (noted in <state>/nitro-clock), so a
+changed configuration cannot skew the restored guest's timers. The host
+reference is not saved; a restore takes a new one, and the slowdown
+timer restarts its host reference after a restore.
+---
+ bochs/cpu/cpu.cc              |  3 ++
+ bochs/gui/nogui.cc            |  3 ++
+ bochs/iodev/slowdown_timer.cc |  4 ++
+ bochs/iodev/slowdown_timer.h  |  2 +
+ bochs/main.cc                 | 81 +++++++++++++++++++++++++++++++++++
+ 5 files changed, 93 insertions(+)
+
+diff --git a/bochs/cpu/cpu.cc b/bochs/cpu/cpu.cc
+index 2a083e2..dbb1ccb 100644
+--- a/bochs/cpu/cpu.cc
++++ b/bochs/cpu/cpu.cc
+@@ -151,6 +151,9 @@ static Bit32u nj_nolink;
+ // the baseline tier; keep cpu_loop a function of its own and leave it every few thousand traces (the caller re-enters it).
+ #define BX_WASM_CPU_LOOP_TRACES 4096
+ __attribute__((noinline))
++#elif defined(NITRO_CLOCK)
++// the real-time clock (main.cc) runs between cpu_loop calls: leave it every few thousand traces natively as well
++#define BX_WASM_CPU_LOOP_TRACES 4096
+ #endif
+ void BX_CPU_C::cpu_loop(void)
+ {
+diff --git a/bochs/gui/nogui.cc b/bochs/gui/nogui.cc
+index 57668b5..a5dfc72 100644
+--- a/bochs/gui/nogui.cc
++++ b/bochs/gui/nogui.cc
+@@ -199,6 +199,9 @@ static void nitro_read_cmds(void)
+         // save the machine state into directory NAME (Bochs save/restore format; restore with bochs -r NAME)
+         mkdir(name, 0755);
+         bool ok = SIM->save_state(name);
++#ifdef NITRO_CLOCK
++        if (ok) { extern void nitro_clock_save_note(const char *dir); nitro_clock_save_note(name); }
++#endif
+         fprintf(stderr, "NITRO-SAVE %s %s icount=%llu\n", name, ok ? "ok" : "FAILED", (unsigned long long) BX_CPU(0)->get_icount());
+       }
+       s = nl + 1;
+diff --git a/bochs/iodev/slowdown_timer.cc b/bochs/iodev/slowdown_timer.cc
+index 792f504..74c3f08 100644
+--- a/bochs/iodev/slowdown_timer.cc
++++ b/bochs/iodev/slowdown_timer.cc
+@@ -100,6 +100,10 @@ void bx_slowdown_timer_c::exit(void)
+ void bx_slowdown_timer_c::after_restore_state(void)
+ {
+   s.start_emulated_time = bx_pc_system.time_usec();
++  // NitroOS prototype: also restart the host reference here, not at init(): loading the state (seconds in a browser) between
++  // init() and now would otherwise count as time the guest is behind, and the guest would run unthrottled until it caught up
++  s.start_time = get_realtime_usec();
++  s.lasttime = 0;
+ }
+ 
+ void bx_slowdown_timer_c::timer_handler(void * this_ptr)
+diff --git a/bochs/iodev/slowdown_timer.h b/bochs/iodev/slowdown_timer.h
+index 94b43b4..9d740aa 100644
+--- a/bochs/iodev/slowdown_timer.h
++++ b/bochs/iodev/slowdown_timer.h
+@@ -43,6 +43,8 @@ public:
+   void init(void);
+   void exit(void);
+   void after_restore_state(void);
++  // NitroOS prototype: host time that must not count (dropped by the real-time clock, e.g. a page in the background)
++  void skip_host_time(Bit64u usec) { s.start_time += usec; }
+ 
+   static void timer_handler(void * this_ptr);
+ 
+diff --git a/bochs/main.cc b/bochs/main.cc
+index b2c2fc9..453433e 100644
+--- a/bochs/main.cc
++++ b/bochs/main.cc
+@@ -1025,6 +1025,82 @@ bool load_and_init_display_lib(void)
+   return (bx_gui != NULL);
+ }
+ 
++#ifdef NITRO_CLOCK
++#include "iodev/slowdown_timer.h"
++// NitroOS prototype: a real-time guest clock on hosts of any speed. With clock sync=slowdown Bochs already holds the guest back
++// when it runs ahead of the host clock (idle, fast host). This adds the other half: when the emulator executes fewer instructions
++// per second than the configured ips, the missing guest time is added as idle ticks between traces, so every timer (RTC periodic
++// interrupt, PIT, APIC, ACPI PM timer) and the TSC follow the host clock. The ips value is then only the unit of guest time,
++// so a saved state keeps it and restores correctly on a slower or faster machine. The host reference is not part of the
++// saved state: the first call after a start or a restore takes a new one. A lag beyond NC_MAXLAG (page in the background,
++// a long stall) is dropped instead of replayed.
++#define NC_MIN_USEC 2000         // smaller lags are noise
++#define NC_STEP_USEC 50000       // at most this much guest time is added per call
++#define NC_MAXLAG_USEC 1000000   // a lag beyond this is dropped
++static Bit64u nc_host0, nc_guest0, nc_ips;
++static int nc_state;             // 0 = not decided yet, 1 = on, 2 = off
++Bit64u nitro_clock_added_usec, nitro_clock_dropped_usec;
++void nitro_clock_sync(void)
++{
++  if (nc_state != 1) {
++    if (nc_state == 2) return;
++    nc_state = (SIM->get_param_enum(BXPN_CLOCK_SYNC)->get() == BX_CLOCK_SYNC_SLOWDOWN) ? 1 : 2;
++    nc_ips = SIM->get_param_num(BXPN_IPS)->get();
++    if (nc_state == 2) return;
++  }
++  Bit64u host = bx_get_realtime64_usec(), guest = bx_pc_system.time_usec();
++  if (!nc_host0) { nc_host0 = host; nc_guest0 = guest; return; }
++  Bit64s lag = (Bit64s)(host - nc_host0) - (Bit64s)(guest - nc_guest0);
++  if (lag > NC_MAXLAG_USEC) {
++    Bit64u drop = (Bit64u)(lag - NC_MAXLAG_USEC);
++    nc_host0 += drop; bx_slowdown_timer.skip_host_time(drop); nitro_clock_dropped_usec += drop;
++    lag = NC_MAXLAG_USEC;
++  }
++  if (lag < NC_MIN_USEC) return;
++  Bit64u step = (Bit64u)(lag > NC_STEP_USEC ? NC_STEP_USEC : lag);
++  Bit64u ticks = step * nc_ips / 1000000;
++  nitro_clock_added_usec += step;
++  while (ticks) { Bit32u n = (Bit32u)(ticks > 0x40000000 ? 0x40000000 : ticks); BX_TICKN(n); ticks -= n; }
++}
++// after a pause of the page: take a new host reference at the next call
++void nitro_clock_rebase(void) { nc_host0 = 0; }
++// The clock policy is part of this build, not of the configuration: before the hardware is set up, force sync=slowdown (the
++// other modes let an idle guest's clock race ahead: the RTC periodic interrupt the guest counts runs on instruction ticks), and
++// on a restore keep the ips the state was saved with (its timers and the guest's TSC calibration are in ticks of that ips),
++// whatever the restored configuration says. The saved ips is noted next to the state by nitro_clock_save_note().
++void nitro_clock_config(void)
++{
++  bx_param_enum_c *sync = SIM->get_param_enum(BXPN_CLOCK_SYNC);
++  if (sync->get() != BX_CLOCK_SYNC_SLOWDOWN) {
++    BX_INFO(("NITRO clock: sync=%s replaced by slowdown + real-time catch-up", sync->get_selected()));
++    sync->set(BX_CLOCK_SYNC_SLOWDOWN);
++  }
++  if (SIM->get_param_bool(BXPN_RESTORE_FLAG)->get()) {
++    char fn[BX_PATHNAME_LEN + 16];
++    snprintf(fn, sizeof(fn), "%s/nitro-clock", SIM->get_param_string(BXPN_RESTORE_PATH)->getptr());
++    FILE *f = fopen(fn, "r");
++    unsigned long long ips = 0;
++    if (f) { if (fscanf(f, "ips=%llu", &ips) != 1) ips = 0; fclose(f); }
++    bx_param_num_c *p = SIM->get_param_num(BXPN_IPS);
++    if (ips && (Bit64u)p->get64() != ips) {
++      BX_INFO(("NITRO clock: restored config says ips=%llu, the state was saved with ips=%llu: using the saved value",
++               (unsigned long long)p->get64(), ips));
++      p->set((Bit64s)ips);
++    }
++  }
++}
++void nitro_clock_save_note(const char *dir)
++{
++  char fn[BX_PATHNAME_LEN + 16];
++  snprintf(fn, sizeof(fn), "%s/nitro-clock", dir);
++  FILE *f = fopen(fn, "w");
++  if (f) { fprintf(f, "ips=%llu\n", (unsigned long long)SIM->get_param_num(BXPN_IPS)->get64()); fclose(f); }
++}
++#define NITRO_CLOCK_SYNC() nitro_clock_sync()
++#else
++#define NITRO_CLOCK_SYNC()
++#endif
++
+ #if defined(__EMSCRIPTEN__) && defined(NITRO_YIELD)
+ #include <emscripten.h>
+ #include <emscripten/em_js.h>
+@@ -1039,6 +1115,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int nitro_slice(void)
+   do {
+     BX_CPU(0)->cpu_loop();
+     if (bx_pc_system.kill_bochs_request) return 0;
++    NITRO_CLOCK_SYNC();
+   } while (emscripten_get_now() - t0 < 8.0);
+ #ifdef NITRO_JIT
+   nitro_jit_slice_end();
+@@ -1138,6 +1215,7 @@ int bx_begin_simulation(int argc, char *argv[])
+           BX_CPU(0)->cpu_loop();
+           if (bx_pc_system.kill_bochs_request)
+             break;
++          NITRO_CLOCK_SYNC();
+         }
+         // for one processor, the only reason for cpu_loop to return is
+         // that kill_bochs_request was set by the GUI interface.
+@@ -1250,6 +1328,9 @@ void bx_init_hardware()
+ 
+   // all configuration has been read, now initialize everything.
+ 
++#ifdef NITRO_CLOCK
++  nitro_clock_config();
++#endif
+   bx_pc_system.initialize(SIM->get_param_num(BXPN_IPS)->get());
+ 
+   if (SIM->get_param_string(BXPN_LOG_FILENAME)->getptr()[0]!='-') {
+-- 
+2.53.0
+

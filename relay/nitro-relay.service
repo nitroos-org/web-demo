@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Tomas Srnka <tomas.srnka@gmail.com>
+[Unit]
+Description=NitroOS browser demo network relay (Wisp)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=nitro-relay
+Group=nitro-relay
+WorkingDirectory=/opt/nitro-relay
+ExecStart=/usr/bin/node /opt/nitro-relay/nitro-relay.mjs /etc/nitro-relay/config.json
+Restart=always
+RestartSec=3
+# no privileges, no writable paths, no other address families than IP; the only file it reads outside /opt is its config and the kill switch
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=no
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+# ping (relay 1.1): /usr/bin/ping gives up its rights with capset() and setuid(getuid()) when it starts; without these two it is killed (SIGSYS).
+# Both can only drop rights here (NoNewPrivileges, empty capability set).
+SystemCallFilter=capset setuid
+MemoryMax=1G
+TasksMax=64
+LimitNOFILE=16384
+# the log is stdout (journald); see journald-nitro-relay.conf for the retention
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=nitro-relay
+
+[Install]
+WantedBy=multi-user.target

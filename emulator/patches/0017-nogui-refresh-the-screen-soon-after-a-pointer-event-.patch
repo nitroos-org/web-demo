@@ -1,0 +1,44 @@
+From 29f7e2cb7b67eea44b45f659bf73a2b90bd5039a Mon Sep 17 00:00:00 2001
+From: Tomas Srnka <tomas.srnka@gmail.com>
+Date: Mon, 7 Dec 2026 22:24:37 +0000
+Subject: [PATCH] nogui: refresh the screen soon after a pointer event from the
+ page
+
+---
+ bochs/gui/nogui.cc | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/bochs/gui/nogui.cc b/bochs/gui/nogui.cc
+index d3c18b15c..cb7b8a1f3 100644
+--- a/bochs/gui/nogui.cc
++++ b/bochs/gui/nogui.cc
+@@ -257,6 +257,18 @@ static void nitro_handle_input(void)
+   if (kbd_fill == NULL) kbd_fill = SIM->get_param_num("keyboard.kbd_internal_buffer.num_elements", SIM->get_bochs_root());
+   if (kbd_outb == NULL) kbd_outb = SIM->get_param_bool("keyboard.controller.outb", SIM->get_bochs_root());
+   if (BX_CPU(0)->activity_state != BX_CPU_C::BX_ACTIVITY_STATE_ACTIVE) idle_seen = true;
++  // a pointer event was handed to the guest: refresh the screen once, 4 ms later (time for the guest to draw its pointer), at most
++  // every 8 ms, instead of waiting for the next tick of the refresh timer
++  static bool ptr_pending = false;
++  static Bit64u ptr_usec = 0, ptr_refresh_usec = 0;
++  const Bit64u NITRO_PTR_DELAY_US = 4000, NITRO_PTR_MIN_GAP_US = 8000;
++  if (ptr_pending) {
++    Bit64u now = bx_pc_system.time_usec();
++    if (now - ptr_usec >= NITRO_PTR_DELAY_US && now - ptr_refresh_usec >= NITRO_PTR_MIN_GAP_US) {
++      ptr_pending = false; ptr_refresh_usec = now;
++      DEV_vga_refresh(0);
++    }
++  }
+   while (nitro_q.tail != h) {
+     volatile Bit32s *e = nitro_q.ev[nitro_q.tail % NITRO_QLEN];
+     int t = e[0], a = e[1], b = e[2], c = e[3];
+@@ -273,6 +285,7 @@ static void nitro_handle_input(void)
+       int x = a * 0x7fff / (int) (nitro_hdr->width - 1), y = b * 0x7fff / (int) (nitro_hdr->height - 1);
+       nitro_absx = x; nitro_absy = y; nitro_buttons = c;
+       DEV_mouse_motion(x, y, 0, (unsigned) c, 1);
++      if (!ptr_pending) { ptr_pending = true; ptr_usec = bx_pc_system.time_usec(); }
+     } else if (t == 3) {
+       nitro_buttons = c;
+       DEV_mouse_motion(a, b, 0, (unsigned) c, 0);
+-- 
+2.47.3
+

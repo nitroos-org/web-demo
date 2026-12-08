@@ -1,0 +1,6 @@
+Third-party code in vendor/ (unmodified):
+wisp-js 0.5.4  licence LGPL-3.0-or-later  https://github.com/MercuryWorkshop/wisp-js tag v0.5.4 commit 7986bf037584675a5f0151aa627b4d2d5390c8f7  (vendor/wisp-js: src/, LICENSE, README.md, package.json, package-lock.json as in the tag; used as a library, not changed)
+ws 8.23.1  licence MIT  npm tarball integrity sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA== (= wisp-js package-lock.json)  sha256 86236e8c3cc4fd2d136d413670efb5b105ebddfbda975f1143b8b0429d584ade
+ipaddr.js 2.5.0  licence MIT  npm tarball integrity sha512-aq+t5NAc+cS6rZQQVWC2x98CPqGtKKTMDd4Gaodv0wShnItdKg/51djkGJ1hqH+Oy0ivDftCbSLCQob8zso01w== (= wisp-js package-lock.json)  sha256 586f7ae92cc869bf61612f0d2765a02d98f813c7d1fff461745b93178da626c3
+Not included: bufferutil (optional native speed-up of ws) and commander (only wisp-js's own command line), both unused here.
+Own code (outside vendor/): nitro-relay.mjs, test-relay.mjs and the configuration examples (MIT, see ../LICENSE).

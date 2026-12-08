@@ -1,0 +1,33 @@
+From 933e40c8f1097a30f8e0e495159dadd90d3d72bd Mon Sep 17 00:00:00 2001
+From: Tomas Srnka <tomas.srnka@gmail.com>
+Date: Mon, 7 Dec 2026 20:10:44 +0000
+Subject: [PATCH] vga: apply the configured screen refresh rate again after a
+ restore
+
+---
+ bochs/iodev/display/vgacore.cc | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/bochs/iodev/display/vgacore.cc b/bochs/iodev/display/vgacore.cc
+index 2e9c95646..1a780b6ba 100644
+--- a/bochs/iodev/display/vgacore.cc
++++ b/bochs/iodev/display/vgacore.cc
+@@ -379,6 +379,15 @@ void bx_vgacore_c::after_restore_state(void)
+   }
+   BX_VGA_THIS calculate_retrace_timing();
+   BX_VGA_THIS s.text_buffer_update = true;
++  // The restored timer list carries the update timer's saved period, which overrides the configured rate: apply the
++  // configured screen refresh rate (vga: update_freq) again.
++  if (!BX_VGA_THIS update_mode_vsync && (BX_VGA_THIS update_timer_id != BX_NULL_TIMER_HANDLE)) {
++    Bit64s freq = SIM->get_param_num(BXPN_VGA_UPDATE_FREQUENCY)->get();
++    if (freq > 0) {
++      BX_VGA_THIS vga_update_interval = 0;
++      BX_VGA_THIS set_update_timer((Bit32u)(1000000 / freq));
++    }
++  }
+   if (!BX_VGA_THIS s.vga_override) {
+     BX_VGA_THIS s.last_xres = BX_VGA_THIS s.max_xres;
+     BX_VGA_THIS s.last_yres = BX_VGA_THIS s.max_yres;
+-- 
+2.47.3
+

@@ -1,0 +1,141 @@
+{
+ "title": "NitroOS in your browser",
+ "persist": {
+  "max_mb": 300,
+  "autosave_s": 300
+ },
+ "emulator": {
+  "pointer": "tablet",
+  "screen": {
+   "w": 1024,
+   "h": 768
+  },
+  "page_warmup": {
+   "probe": {
+    "x": 28,
+    "y": 754,
+    "region": [
+     0,
+     420,
+     420,
+     320
+    ]
+   },
+   "max_s": 30
+  },
+  "guest_mb": 512,
+  "watchdog_s": 25,
+  "network": {
+   "enabled": true,
+   "dns": "doh",
+   "doh_url": "https://cloudflare-dns.com/dns-query",
+   "upgrade": true,
+   "tls": {
+    "note": "Demo-only certificate authority; make your own with tools/make-demo-ca.sh. Its private key is public by design (the page signs with it): never add it to any trust store.",
+    "cert": "",
+    "key": ""
+   },
+   "relay": {
+    "url": "wss://relay.example.org/wisp/",
+    "dns": "1.1.1.1",
+    "via": "the relay",
+    "ping": true
+   }
+  },
+  "guest_numlock": true,
+  "prefetch": true,
+  "start_after_hot": false,
+  "hot_url": "disk/hot.json",
+  "disk_manifest": "disk/pieces-v3.json",
+  "adapter": "bochs",
+  "worker": "emu/bochs-worker.js",
+  "script": "emu/bochs.js",
+  "files": [
+   {
+    "role": "worker",
+    "url": "emu/bochs-worker.js",
+    "label": "emulator",
+    "bytes": 0
+   },
+   {
+    "role": "script",
+    "url": "emu/bochs.js",
+    "label": "emulator",
+    "bytes": 0
+   },
+   {
+    "role": "wasm",
+    "url": "emu/bochs.wasm.gz",
+    "label": "emulator core",
+    "bytes": 0,
+    "gunzip": true,
+    "tail_call": true
+   },
+   {
+    "role": "wasm",
+    "url": "emu/bochs-nt.wasm.gz",
+    "label": "emulator core",
+    "bytes": 0,
+    "gunzip": true,
+    "tail_call": false
+   },
+   {
+    "role": "firmware",
+    "url": "emu/BIOS-bochs-latest",
+    "label": "firmware",
+    "bytes": 0,
+    "fs": "/bx/BIOS-bochs-latest"
+   },
+   {
+    "role": "firmware",
+    "url": "emu/VGABIOS-lgpl-latest.bin",
+    "label": "firmware",
+    "bytes": 0,
+    "fs": "/bx/VGABIOS-lgpl-latest.bin"
+   },
+   {
+    "role": "state",
+    "url": "state/vm.state.zst",
+    "label": "saved PC state",
+    "bytes": 0,
+    "pack": "/st",
+    "zstd": true,
+    "raw_bytes": 0,
+    "raw_sha256": ""
+   }
+  ],
+  "start_bytes": 0,
+  "args": [
+   "-q",
+   "-f",
+   "/st/config",
+   "-r",
+   "/st"
+  ],
+  "args_template": [
+   "-q",
+   "-f",
+   "/st/config",
+   "-r",
+   "/st"
+  ],
+  "state_manifest": "state/manifest.json",
+  "memory_mb": 1024,
+  "cache_mb": 96,
+  "restore": false,
+  "nitro_warmup": false,
+  "warmup": false,
+  "clock": false,
+  "needs": {
+   "wasm": true,
+   "threads": true,
+   "sharedArrayBuffer": true,
+   "memory64": false,
+   "sharedMemory": true,
+   "memoryMB": 1024
+  }
+ },
+ "landing": {
+  "download_mb": 0
+ }
+}

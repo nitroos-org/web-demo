@@ -1,0 +1,1069 @@
+From 3b5f5422fe2404635fd5d22df6a44bab5487e59a Mon Sep 17 00:00:00 2001
+From: Tomas Srnka <tomas.srnka@gmail.com>
+Date: Sun, 6 Dec 2026 23:46:37 +0000
+Subject: [PATCH 08/14] main, cpu: sliced wasm main loop and a first trace JIT
+ slice
+
+On wasm (NITRO_YIELD) the simulation runs as main-loop slices of about 8 ms driven by a MessageChannel in the worker, so the
+worker's event loop gets turns (needed for asynchronous WebAssembly.compile).
+
+NITRO_JIT adds bochs/cpu/nitro_jit.cc: hot traces (250 entries) are emitted as one wasm module per batch, compiled off the
+CPU thread, added to the function table and installed as the trace's first handler. An integer subset is generated inline
+with registers in wasm locals and Bochs' lazy flags; loads take the DTLB hit path inline; every other instruction runs its
+interpreter handler. NJ_STATS builds count inline/handler instructions and print a fallback histogram.
+---
+ bochs/cpu/cpu.cc       |  29 ++
+ bochs/cpu/icache.h     |   7 +
+ bochs/cpu/nitro_jit.cc | 881 +++++++++++++++++++++++++++++++++++++++++
+ bochs/main.cc          |  32 ++
+ 4 files changed, 949 insertions(+)
+ create mode 100644 bochs/cpu/nitro_jit.cc
+
+diff --git a/bochs/cpu/cpu.cc b/bochs/cpu/cpu.cc
+index f23b9d3..2a083e2 100644
+--- a/bochs/cpu/cpu.cc
++++ b/bochs/cpu/cpu.cc
+@@ -62,6 +62,9 @@ void BX_CPU_C::cpu_loop_debugger(void)
+ 
+   if (setjmp(BX_CPU_THIS_PTR jmp_buf_env)) {
+     // can get here only from exception function or VMEXIT
++#ifdef NITRO_JIT
++    nj_nolink = 0;
++#endif
+     BX_CPU_THIS_PTR icount++;
+     if (BX_SMP_PROCESSORS == 1) BX_TICK1();
+     if (dbg_instruction_epilog()) return;
+@@ -132,6 +135,17 @@ void BX_CPU_C::cpu_loop_debugger(void)
+ Bit32u nitro_icache_flushes = 0;
+ #endif
+ 
++#ifdef NITRO_JIT
++// NitroOS prototype: trace JIT (nitro_jit.cc, included at the end of this file)
++static BX_CPP_INLINE void nj_count(bxInstruction_c *i);
++#define NJ_COUNT(i) nj_count(i)
++// set by compiled code while it runs an interpreter handler in the middle of a trace: a taken branch there must not link
++// into the next trace (the compiled trace sees the new RIP and returns)
++static Bit32u nj_nolink;
++#else
++#define NJ_COUNT(i)
++#endif
++
+ #ifdef __EMSCRIPTEN__
+ // NitroOS prototype: V8 has no on-stack replacement for wasm, so a function that is entered once and loops forever stays in
+ // the baseline tier; keep cpu_loop a function of its own and leave it every few thousand traces (the caller re-enters it).
+@@ -155,6 +169,9 @@ void BX_CPU_C::cpu_loop(void)
+ 
+   if (setjmp(BX_CPU_THIS_PTR jmp_buf_env)) {
+     // can get here only from exception function or VMEXIT
++#ifdef NITRO_JIT
++    nj_nolink = 0;
++#endif
+     BX_CPU_THIS_PTR icount++;
+     BX_SYNC_TIME_IF_SINGLE_PROCESSOR(0);
+ #if BX_GDBSTUB
+@@ -196,6 +213,7 @@ void BX_CPU_C::cpu_loop(void)
+     for(;;) {
+       // want to allow changing of the instruction inside instrumentation callback
+       BX_INSTR_BEFORE_EXECUTION(BX_CPU_ID, i);
++      NJ_COUNT(i);
+       RIP += i->ilen();
+       // when handlers chaining is enabled this single call will execute entire trace
+       BX_CPU_CALL_METHOD(i->execute1, (i)); // might iterate repeat instruction
+@@ -351,6 +369,11 @@ void BX_CPP_AttrRegparmN(1) BX_CPU_C::linkTrace(bxInstruction_c *i)
+   if (bx_dbg.debugger_active)
+     return;
+ 
++#ifdef NITRO_JIT
++  if (nj_nolink)
++    return;
++#endif
++
+ #if BX_SUPPORT_SMP
+   if (BX_SMP_PROCESSORS > 1)
+     return;
+@@ -390,6 +413,7 @@ void BX_CPP_AttrRegparmN(1) BX_CPU_C::linkTrace(bxInstruction_c *i)
+ 
+   bxInstruction_c *next = i->getNextTrace(BX_CPU_THIS_PTR iCache->traceLinkTimeStamp);
+   if (next) {
++    NJ_COUNT(next);
+     BX_EXECUTE_INSTRUCTION(next);
+     return;
+   }
+@@ -409,6 +433,7 @@ void BX_CPP_AttrRegparmN(1) BX_CPU_C::linkTrace(bxInstruction_c *i)
+   {
+     i->setNextTrace(entry->i, BX_CPU_THIS_PTR iCache->traceLinkTimeStamp);
+     i = entry->i;
++    NJ_COUNT(i);
+     BX_EXECUTE_INSTRUCTION(i);
+   }
+ }
+@@ -885,3 +910,7 @@ bool BX_CPU_C::gdbstub_instruction_epilog(void)
+   return(0);
+ }
+ #endif
++
++#ifdef NITRO_JIT
++#include "nitro_jit.cc"
++#endif
+diff --git a/bochs/cpu/icache.h b/bochs/cpu/icache.h
+index facdb98..255e62b 100644
+--- a/bochs/cpu/icache.h
++++ b/bochs/cpu/icache.h
+@@ -216,10 +216,17 @@ public:
+   }
+ };
+ 
++#ifdef NITRO_JIT
++void nj_on_flush(void);   // NitroOS prototype: compiled traces of the flushed pool become unreachable
++#endif
++
+ BX_CPP_INLINE void bxICache_c::flushICacheEntries(void)
+ {
+ #ifdef NITRO_TRACE_STATS
+   nitro_icache_flushes++;
++#endif
++#ifdef NITRO_JIT
++  nj_on_flush();
+ #endif
+   bxICacheEntry_c* e = entry;
+ 
+diff --git a/bochs/cpu/nitro_jit.cc b/bochs/cpu/nitro_jit.cc
+new file mode 100644
+index 0000000..3f5a19b
+--- /dev/null
++++ b/bochs/cpu/nitro_jit.cc
+@@ -0,0 +1,881 @@
++/////////////////////////////////////////////////////////////////////////
++// NitroOS prototype: first slice of a trace JIT for the wasm build of Bochs.
++// Copyright (C) 2026 NitroOS contributors. SPDX-License-Identifier: LGPL-2.1-or-later
++//
++// Included at the end of cpu.cc when NITRO_JIT is defined (wasm32 + emscripten only).
++// * Hot traces (NJ_T entries, counted in cpu_loop and linkTrace) are queued; at the end of each main-loop slice a batch of
++//   queued traces is emitted as ONE wasm module (one function per trace) and compiled asynchronously by the browser
++//   (WebAssembly.compile, V8 background threads); when the promise resolves (between slices) every function is added to the
++//   shared function table and installed as the trace's first handler (i[0].execute1), so cpu_loop and linkTrace enter the
++//   compiled code without further hooks.
++// * Inside a compiled trace an integer subset is generated inline (MOV, ADD, SUB, CMP, AND, OR, XOR, TEST, INC, DEC, LEA in
++//   64- and 32-bit register/immediate forms, ADD/SUB/CMP with a memory source, CMP mem,imm and mem8,reg8, MOVZX from memory,
++//   CMOVcc, SHL/SHR by immediate, the zero idioms, Jcc in the middle of a trace; loads with the DTLB hit path inline, stores and
++//   PUSH/POP through C helpers), with guest registers cached in wasm locals and Bochs' lazy flags computed exactly as the
++//   handlers do (dead flag results are skipped); every other instruction calls its own interpreter handler on a private copy
++//   followed by a return sentinel, and the last instruction of the trace is entered with a tail call on the original trace, so
++//   CALL/RET/JMP and trace linking stay the interpreter's. A taken mid-trace Jcc tail-calls its own handler.
++// * Faults: before every call that can fault, RIP/prev_rip/icount, dirty registers and flags are written back, so the
++//   interpreter's exception path (longjmp = wasm exception) sees the same state as without the JIT.
++/////////////////////////////////////////////////////////////////////////
++
++#ifdef NITRO_JIT
++#include <emscripten.h>
++#include <emscripten/em_js.h>
++
++#ifndef NITRO_JIT_T
++#define NITRO_JIT_T 250
++#endif
++#define NJ_MAXQ   4096
++#define NJ_MAXB   64          // traces per module
++#define NJ_MAXBATCH 65536
++#define NJ_INFLIGHT 4
++
++struct nj_stats_t {
++  Bit64u inl;        // instructions executed inline in compiled traces
++  Bit64u fb;         // instructions executed through interpreter handlers from compiled traces (incl. the tail-called last)
++  Bit64u entries;    // compiled trace entries
++  Bit64u traces;     // traces emitted
++  Bit64u installed;  // traces installed
++  Bit64u discarded;  // emitted but invalid at install time
++  Bit64u batches;
++  Bit64u bytes;      // module bytes emitted
++  Bit64u compile_us; // sum over batches of submit -> installed (async, wall clock)
++  Bit64u emit_us;    // CPU-thread time spent emitting
++  Bit64u flushes;
++  Bit64u inl_static; // inline instructions emitted (static)
++  Bit64u fb_static;  // fallback instructions emitted (static)
++  Bit64u failed;
++};
++static nj_stats_t nj_st;
++
++struct nj_trace { bxInstruction_c *i; BxExecutePtr_tR orig0; unsigned ilen0; };
++struct nj_batch { Bit32u gen; int n; nj_trace t[NJ_MAXB]; int fidx[NJ_MAXB]; bxInstruction_c *priv; double t0; };
++
++static Bit16u *nj_hot;
++static Bit32u nj_gen = 1;
++static bxInstruction_c *nj_q[NJ_MAXQ];
++static int nj_qn;
++static int nj_inflight;
++static uintptr_t nj_tbase = 0x7fffffff;  // first table index used by compiled traces
++static nj_batch *nj_batches[NJ_MAXBATCH];
++static Bit32u nj_nbatch;
++
++EM_JS_DEPS(nitro_jit, "$addFunction,$removeFunction");
++
++EM_JS(int, nj_js_tbase, (void), { return wasmTable.length; });
++
++EM_JS(void, nj_js_submit, (int ptr, int len, int nfn, int batch), {
++  const bytes = new Uint8Array(wasmMemory.buffer, ptr, len).slice();
++  WebAssembly.compile(bytes).then((mod) => {
++    const inst = new WebAssembly.Instance(mod, { e: { m: wasmMemory, t: wasmTable } });
++    for (let k = 0; k < nfn; k++) _nj_install(batch, k, addFunction(inst.exports['f' + k]));
++    _nj_batch_done(batch, 0);
++  }, (e) => { console.log('nitro jit: compile failed: ' + e); _nj_batch_done(batch, 1); });
++});
++
++EM_JS(void, nj_js_remove, (int idx), { removeFunction(idx); });
++
++static void BX_CPP_AttrRegparmN(1) nj_sentinel(bxInstruction_c *i) { }
++static bxInstruction_c * volatile nj_last;
++
++static void nj_debug_dump(void)
++{
++  static Bit64u last_entries = 0; static unsigned dumps = 0;
++  Bit64u d = nj_st.entries - last_entries; last_entries = nj_st.entries;
++  if (d < 200000 || dumps >= 3 || ! nj_last) return;
++  dumps++;
++  bxInstruction_c *t = nj_last;
++  printf("NJDBG entries/slice=%llu RIP=%llx prev_rip=%llx icount=%llu async=%x trace=%p exec1=%u\n", (unsigned long long) d,
++    (unsigned long long) RIP, (unsigned long long) BX_CPU_THIS_PTR prev_rip, (unsigned long long) BX_CPU_THIS_PTR icount,
++    BX_CPU_THIS_PTR async_event, (void *) t, (unsigned) (uintptr_t) t->execute1);
++  for (int k = 0; k <= BX_MAX_TRACE_LENGTH; k++) {
++    printf("NJDBG  %d %s ilen=%u exec1=%u\n", k, get_bx_opcode_name(t[k].getIaOpcode()), t[k].ilen(), (unsigned) (uintptr_t) t[k].execute1);
++    if (t[k].ilen() == 0) break;
++  }
++}
++
++// ---- hotness (called from cpu_loop and linkTrace) ----
++static BX_CPP_INLINE void nj_count(bxInstruction_c *i)
++{
++  if ((uintptr_t) i->execute1 >= nj_tbase) return;
++  if (! nj_hot) return;
++  size_t idx = i - BX_CPU_THIS_PTR iCache->mpool;
++  if (idx >= BxICacheMemPool) return;
++  Bit16u h = nj_hot[idx];
++  if (h < NITRO_JIT_T) {
++    nj_hot[idx] = ++h;
++    if (h == NITRO_JIT_T && nj_qn < NJ_MAXQ && BX_CPU_THIS_PTR cpu_mode == BX_MODE_LONG_64)
++      nj_q[nj_qn++] = i;
++  }
++}
++
++void nj_on_flush(void)
++{
++  nj_gen++;
++  nj_st.flushes++;
++  nj_qn = 0;
++  if (nj_hot) memset(nj_hot, 0, sizeof(Bit16u) * BxICacheMemPool);
++}
++
++// ---- wasm byte emitter ----
++static Bit8u *nj_mod;  static unsigned nj_modlen, nj_modcap;
++static Bit8u nj_body[1 << 16]; static unsigned nj_bl;
++static bool nj_overflow;
++
++static void b1(Bit8u x) { if (nj_bl < sizeof(nj_body)) nj_body[nj_bl++] = x; else nj_overflow = true; }
++static void bu(Bit64u v) { do { Bit8u c = v & 0x7f; v >>= 7; if (v) c |= 0x80; b1(c); } while (v); }
++static void bs(Bit64s v) { for (;;) { Bit8u c = v & 0x7f; v >>= 7; if ((v == 0 && !(c & 0x40)) || (v == -1 && (c & 0x40))) { b1(c); return; } b1(c | 0x80); } }
++
++enum { OP_BLOCK = 0x02, OP_IF = 0x04, OP_END = 0x0b, OP_RET = 0x0f, OP_CALLI = 0x11, OP_RCALLI = 0x13, OP_DROP = 0x1a,
++  OP_LGET = 0x20, OP_LSET = 0x21, OP_LTEE = 0x22, OP_I32LOAD = 0x28, OP_I64LOAD = 0x29, OP_I64STORE = 0x37,
++  OP_I32CONST = 0x41, OP_I64CONST = 0x42, OP_I64EQZ = 0x50, OP_I64ADD = 0x7c, OP_I64SUB = 0x7d, OP_I64AND = 0x83,
++  OP_I64OR = 0x84, OP_I64XOR = 0x85, OP_I64SHL = 0x86, OP_I64SHRU = 0x88, OP_I32WRAP = 0xa7, OP_I64EXT32S = 0xc4 };
++
++// locals: 0 = i (param), 1 = rip, 2 = flags result, 3 = flags auxbits, 4..19 = r0..r15, 20..23 = temps
++enum { L_RIP = 1, L_RES = 2, L_AUX = 3, L_R0 = 4, L_T0 = 20, L_T1 = 21, L_T2 = 22, L_T3 = 23, NJ_NLOCALS = 23, L_E = 24 /* i32 */ };
++
++static void lget(int l) { b1(OP_LGET); bu(l); }
++static void lset(int l) { b1(OP_LSET); bu(l); }
++static void i64c(Bit64s v) { b1(OP_I64CONST); bs(v); }
++static void i32c(Bit32s v) { b1(OP_I32CONST); bs(v); }
++static void ld64(uintptr_t a) { i32c(0); b1(OP_I64LOAD); bu(3); bu(a); }
++static void st64_pre(void) { i32c(0); }                       // push the address operand before the value
++static void st64(uintptr_t a) { b1(OP_I64STORE); bu(3); bu(a); }
++static void mask32(void) { i64c(0xffffffffLL); b1(OP_I64AND); }
++
++// compile-time state of the register/flag cache inside one trace
++static bool rl[16], rd[16], fl_loaded, fl_dirty;
++
++static uintptr_t A_reg(unsigned r) { return (uintptr_t) &BX_CPU_THIS_PTR gen_reg[r].rrx; }
++#define A_RIP      ((uintptr_t) &BX_CPU_THIS_PTR gen_reg[BX_64BIT_REG_RIP].rrx)
++#define A_PREVRIP  ((uintptr_t) &BX_CPU_THIS_PTR prev_rip)
++#define A_ICOUNT   ((uintptr_t) &BX_CPU_THIS_PTR icount)
++#define A_ASYNC    ((uintptr_t) &BX_CPU_THIS_PTR async_event)
++#define A_RES      ((uintptr_t) &BX_CPU_THIS_PTR oszapc.result)
++#define A_AUX      ((uintptr_t) &BX_CPU_THIS_PTR oszapc.auxbits)
++
++static void greg(unsigned r)                 // push 64-bit value of guest register r
++{
++  if (r < 16) {
++    if (! rl[r]) { ld64(A_reg(r)); lset(L_R0 + r); rl[r] = true; }
++    lget(L_R0 + r);
++  }
++  else if (r == BX_64BIT_REG_RIP) lget(L_RIP);
++  else ld64(A_reg(r));                       // NIL (reads 0) / TMP registers
++}
++static void sreg(unsigned r)                 // pop value into guest register r (r < 16)
++{
++  lset(L_R0 + r); rl[r] = true; rd[r] = true;
++}
++static void load_flags(void)
++{
++  if (fl_loaded) return;
++  ld64(A_RES); lset(L_RES); ld64(A_AUX); lset(L_AUX); fl_loaded = true;
++}
++static void flush_state(void)                // write back dirty registers and flags
++{
++  for (int r = 0; r < 16; r++) if (rd[r]) { st64_pre(); lget(L_R0 + r); st64(A_reg(r)); rd[r] = false; }
++  if (fl_dirty) { st64_pre(); lget(L_RES); st64(A_RES); st64_pre(); lget(L_AUX); st64(A_AUX); fl_dirty = false; }
++}
++static void forget_state(void) { for (int r = 0; r < 16; r++) rl[r] = rd[r] = false; fl_loaded = fl_dirty = false; }
++
++static unsigned nj_pending;                  // inline instructions not yet committed (prev_rip/icount)
++static void commit(void)
++{
++  if (! nj_pending) return;
++  st64_pre(); lget(L_RIP); st64(A_PREVRIP);
++  st64_pre(); ld64(A_ICOUNT); i64c(nj_pending); b1(OP_I64ADD); st64(A_ICOUNT);
++  nj_pending = 0;
++}
++static void store_rip(void) { st64_pre(); lget(L_RIP); st64(A_RIP); }
++#ifdef NJ_STATS   // run-time counters in compiled code (coverage builds only; they cost several loads/stores per trace)
++static void add_stat(Bit64u *p, unsigned n) { if (!n) return; st64_pre(); ld64((uintptr_t) p); i64c(n); b1(OP_I64ADD); st64((uintptr_t) p); }
++#define NJ_FBH 512
++static struct { BxExecutePtr_tR fn; Bit16u op; Bit64u n; } nj_fbh[NJ_FBH];   // dynamic fallback count per handler
++static void fb_stat(const bxInstruction_c *i)
++{
++  unsigned h = ((uintptr_t) i->execute1 * 2654435761u) % NJ_FBH;
++  for (unsigned p = 0; p < NJ_FBH; p++, h = (h + 1) % NJ_FBH)
++    if (nj_fbh[h].fn == i->execute1 || ! nj_fbh[h].fn) {
++      nj_fbh[h].fn = i->execute1; nj_fbh[h].op = i->getIaOpcode(); add_stat(&nj_fbh[h].n, 1); return;
++    }
++}
++static void nj_fbh_dump(void)
++{
++  static unsigned slices = 0;
++  if (++slices % 1500) return;
++  Bit64u tot = 0; for (unsigned h = 0; h < NJ_FBH; h++) tot += nj_fbh[h].n;
++  printf("NJFB total=%llu inl=%llu fb=%llu entries=%llu\n", (unsigned long long) tot, (unsigned long long) nj_st.inl,
++    (unsigned long long) nj_st.fb, (unsigned long long) nj_st.entries);
++  for (int top = 0; top < 25; top++) {
++    int b = -1; for (unsigned h = 0; h < NJ_FBH; h++) if (nj_fbh[h].n && (b < 0 || nj_fbh[h].n > nj_fbh[b].n)) b = h;
++    if (b < 0) break;
++    printf("NJFB %s %llu\n", get_bx_opcode_name(nj_fbh[b].op), (unsigned long long) nj_fbh[b].n);
++    nj_fbh[b].n = 0;   // the histogram restarts after each dump
++  }
++  for (unsigned h = 0; h < NJ_FBH; h++) nj_fbh[h].n = 0;
++}
++#else
++static void add_stat(Bit64u *, unsigned) { }
++static void fb_stat(const bxInstruction_c *) { }
++static void nj_fbh_dump(void) { }
++#endif
++
++// ---- instruction classes ----
++enum { K_NONE = 0, K_MOVRR64, K_MOVRI64, K_MOVRI64S, K_MOVRR32, K_MOVRI32, K_ALURR64, K_ALURI64, K_ALURR32, K_ALURI32,
++  K_INC64, K_DEC64, K_INC32, K_DEC32, K_LEA64, K_LEA32, K_LD64, K_ST64, K_LD64S, K_ST64S, K_ST64I, K_LD32, K_ST32,
++  K_PUSH64, K_POP64, K_NOP, K_JCC,
++  K_ZERO32, K_TESTI32, K_TESTI64, K_MOVZXB, K_MOVZXW, K_ALUM32, K_ALUM64, K_CMPMI32, K_CMPMI64, K_CMPMB,
++  K_CMOV32, K_CMOV64, K_SHR32, K_SHL32, K_SHR64, K_SHL64 };
++enum { A_ADD = 1, A_SUB, A_CMP, A_AND, A_OR, A_XOR, A_TEST };
++
++struct nj_cls { BxExecutePtr_tR fn; Bit8u k, a; };
++#define F(x) ((BxExecutePtr_tR) &BX_CPU_C::x)
++static const nj_cls nj_table[] = {
++  { F(MOV_GqEqR), K_MOVRR64, 0 }, { F(MOV_RRXIq), K_MOVRI64, 0 }, { F(MOV_EqIdR), K_MOVRI64S, 0 },
++  { F(MOV_GdEdR), K_MOVRR32, 0 }, { F(MOV_EdIdR), K_MOVRI32, 0 },
++  { F(ADD_GqEqR), K_ALURR64, A_ADD }, { F(SUB_GqEqR), K_ALURR64, A_SUB }, { F(CMP_GqEqR), K_ALURR64, A_CMP },
++  { F(AND_GqEqR), K_ALURR64, A_AND }, { F(OR_GqEqR), K_ALURR64, A_OR }, { F(XOR_GqEqR), K_ALURR64, A_XOR },
++  { F(TEST_EqGqR), K_ALURR64, A_TEST },
++  { F(ADD_EqIdR), K_ALURI64, A_ADD }, { F(SUB_EqIdR), K_ALURI64, A_SUB }, { F(CMP_EqIdR), K_ALURI64, A_CMP },
++  { F(AND_EqIdR), K_ALURI64, A_AND }, { F(OR_EqIdR), K_ALURI64, A_OR }, { F(XOR_EqIdR), K_ALURI64, A_XOR },
++  { F(TEST_EqIdR), K_ALURI64, A_TEST },
++  { F(ADD_GdEdR), K_ALURR32, A_ADD }, { F(SUB_GdEdR), K_ALURR32, A_SUB }, { F(CMP_GdEdR), K_ALURR32, A_CMP },
++  { F(AND_GdEdR), K_ALURR32, A_AND }, { F(OR_GdEdR), K_ALURR32, A_OR }, { F(XOR_GdEdR), K_ALURR32, A_XOR },
++  { F(TEST_EdGdR), K_ALURR32, A_TEST },
++  { F(ADD_EdIdR), K_ALURI32, A_ADD }, { F(SUB_EdIdR), K_ALURI32, A_SUB }, { F(CMP_EdIdR), K_ALURI32, A_CMP },
++  { F(AND_EdIdR), K_ALURI32, A_AND }, { F(OR_EdIdR), K_ALURI32, A_OR }, { F(XOR_EdIdR), K_ALURI32, A_XOR },
++  { F(TEST_EdIdR), K_ALURI32, A_TEST },
++  { F(INC_EqR), K_INC64, 0 }, { F(DEC_EqR), K_DEC64, 0 }, { F(INC_EdR), K_INC32, 0 }, { F(DEC_EdR), K_DEC32, 0 },
++  { F(LEA_GqM), K_LEA64, 0 }, { F(LEA_GdM), K_LEA32, 0 },
++  { F(MOV_GqEqM), K_LD64, 0 }, { F(MOV_EqGqM), K_ST64, 0 }, { F(MOV64S_GqEqM), K_LD64S, 0 }, { F(MOV64S_EqGqM), K_ST64S, 0 },
++  { F(MOV_EqIdM), K_ST64I, 0 }, { F(MOV64_GdEdM), K_LD32, 0 }, { F(MOV64_EdGdM), K_ST32, 0 },
++  { F(PUSH_EqR), K_PUSH64, 0 }, { F(POP_EqR), K_POP64, 0 }, { F(NOP), K_NOP, 0 },
++  // conditional branches (x86 condition code in a; JP/JNP stay with the interpreter): inline only in the middle of a trace
++  { F(JO_Jq), K_JCC, 0 }, { F(JNO_Jq), K_JCC, 1 }, { F(JB_Jq), K_JCC, 2 }, { F(JNB_Jq), K_JCC, 3 },
++  { F(JZ_Jq), K_JCC, 4 }, { F(JNZ_Jq), K_JCC, 5 }, { F(JBE_Jq), K_JCC, 6 }, { F(JNBE_Jq), K_JCC, 7 },
++  { F(JS_Jq), K_JCC, 8 }, { F(JNS_Jq), K_JCC, 9 }, { F(JL_Jq), K_JCC, 12 }, { F(JNL_Jq), K_JCC, 13 },
++  { F(JLE_Jq), K_JCC, 14 }, { F(JNLE_Jq), K_JCC, 15 },
++  // second batch (the most frequent fallbacks of the 7-Zip benchmark)
++  { F(ZERO_IDIOM_GdR), K_ZERO32, 0 }, { F(TEST_GdR_ZERO_IDIOM), K_TESTI32, 0 }, { F(TEST_GqR_ZERO_IDIOM), K_TESTI64, 0 },
++  { F(MOVZX_GdEbM), K_MOVZXB, 0 }, { F(MOVZX_GqEbM), K_MOVZXB, 0 }, { F(MOVZX_GdEwM), K_MOVZXW, 0 }, { F(MOVZX_GqEwM), K_MOVZXW, 0 },
++  { F(ADD_GdEdM), K_ALUM32, A_ADD }, { F(SUB_GdEdM), K_ALUM32, A_SUB }, { F(CMP_GdEdM), K_ALUM32, A_CMP },
++  { F(ADD_GqEqM), K_ALUM64, A_ADD }, { F(SUB_GqEqM), K_ALUM64, A_SUB }, { F(CMP_GqEqM), K_ALUM64, A_CMP },
++  { F(CMP_EdIdM), K_CMPMI32, A_CMP }, { F(CMP_EqIdM), K_CMPMI64, A_CMP }, { F(CMP_EbGbM), K_CMPMB, A_CMP },
++  { F(CMOVO_GdEdR), K_CMOV32, 0 }, { F(CMOVNO_GdEdR), K_CMOV32, 1 }, { F(CMOVB_GdEdR), K_CMOV32, 2 }, { F(CMOVNB_GdEdR), K_CMOV32, 3 },
++  { F(CMOVZ_GdEdR), K_CMOV32, 4 }, { F(CMOVNZ_GdEdR), K_CMOV32, 5 }, { F(CMOVBE_GdEdR), K_CMOV32, 6 }, { F(CMOVNBE_GdEdR), K_CMOV32, 7 },
++  { F(CMOVS_GdEdR), K_CMOV32, 8 }, { F(CMOVNS_GdEdR), K_CMOV32, 9 }, { F(CMOVL_GdEdR), K_CMOV32, 12 }, { F(CMOVNL_GdEdR), K_CMOV32, 13 },
++  { F(CMOVLE_GdEdR), K_CMOV32, 14 }, { F(CMOVNLE_GdEdR), K_CMOV32, 15 },
++  { F(CMOVO_GqEqR), K_CMOV64, 0 }, { F(CMOVNO_GqEqR), K_CMOV64, 1 }, { F(CMOVB_GqEqR), K_CMOV64, 2 }, { F(CMOVNB_GqEqR), K_CMOV64, 3 },
++  { F(CMOVZ_GqEqR), K_CMOV64, 4 }, { F(CMOVNZ_GqEqR), K_CMOV64, 5 }, { F(CMOVBE_GqEqR), K_CMOV64, 6 }, { F(CMOVNBE_GqEqR), K_CMOV64, 7 },
++  { F(CMOVS_GqEqR), K_CMOV64, 8 }, { F(CMOVNS_GqEqR), K_CMOV64, 9 }, { F(CMOVL_GqEqR), K_CMOV64, 12 }, { F(CMOVNL_GqEqR), K_CMOV64, 13 },
++  { F(CMOVLE_GqEqR), K_CMOV64, 14 }, { F(CMOVNLE_GqEqR), K_CMOV64, 15 },
++  { F(SHR_EdR), K_SHR32, 0 }, { F(SHL_EdR), K_SHL32, 0 }, { F(SHR_EqR), K_SHR64, 0 }, { F(SHL_EqR), K_SHL64, 0 },
++};
++#undef F
++
++// debug/bisect mask (page query jitmask): bit0 MOV reg/imm+NOP, bit1 ALU64, bit2 ALU32, bit3 INC/DEC, bit4 LEA, bit5 loads,
++// bit6 stores, bit7 PUSH/POP, bit8 flag liveness, bit9 Jcc, bit10 second batch (idioms, MOVZX/ALU with memory, CMOV,
++// shifts by immediate), bit31 also compile traces without inline instructions
++static Bit32u nj_mask = 0x7ff;
++extern "C" EMSCRIPTEN_KEEPALIVE void nj_set_mask(int m) { nj_mask = (Bit32u) m; }
++static Bit32u nj_group(int k)
++{
++  switch (k) {
++    case K_MOVRR64: case K_MOVRI64: case K_MOVRI64S: case K_MOVRR32: case K_MOVRI32: case K_NOP: return 1;
++    case K_ALURR64: case K_ALURI64: return 2;
++    case K_ALURR32: case K_ALURI32: return 4;
++    case K_INC64: case K_DEC64: case K_INC32: case K_DEC32: return 8;
++    case K_LEA64: case K_LEA32: return 16;
++    case K_LD64: case K_LD64S: case K_LD32: return 32;
++    case K_ST64: case K_ST64S: case K_ST64I: case K_ST32: return 64;
++    case K_JCC: return 512;
++    case K_PUSH64: case K_POP64: return 128;
++    default: return 1024;
++  }
++}
++
++static const nj_cls *nj_classify(const bxInstruction_c *i)
++{
++  for (unsigned n = 0; n < sizeof(nj_table) / sizeof(nj_table[0]); n++)
++    if (nj_table[n].fn == i->execute1) {
++      const nj_cls *c = &nj_table[n];
++      if (! (nj_group(c->k) & nj_mask)) return NULL;
++      switch (c->k) {   // operand constraints of this slice
++        case K_LEA64: case K_LEA32: case K_LD64: case K_ST64: case K_LD64S: case K_ST64S: case K_ST64I: case K_LD32: case K_ST32:
++        case K_MOVZXB: case K_MOVZXW: case K_ALUM32: case K_ALUM64: case K_CMPMI32: case K_CMPMI64: case K_CMPMB:
++          if (! i->as64L()) return NULL;
++          break;
++        case K_SHR32: case K_SHL32: case K_SHR64: case K_SHL64:   // immediate counts only (not the CL forms)
++          if (i->getIaOpcode() == BX_IA_SHR_Ed || i->getIaOpcode() == BX_IA_SHL_Ed ||
++              i->getIaOpcode() == BX_IA_SHR_Eq || i->getIaOpcode() == BX_IA_SHL_Eq) return NULL;
++          break;
++        default: break;
++      }
++      return c;
++    }
++  return NULL;
++}
++
++// ---- C helpers called from compiled code (uniform wasm type (i32, i64, i64) -> i64) ----
++typedef Bit64u (*nj_helper_t)(Bit32u, Bit64u, Bit64u);
++static Bit64u nj_h_ld64(Bit32u seg, Bit64u ea, Bit64u) { return BX_CPU_C::read_linear_qword(seg, BX_CPU_C::get_laddr64(seg, ea)); }
++static Bit64u nj_h_st64(Bit32u seg, Bit64u ea, Bit64u v) { BX_CPU_C::write_linear_qword(seg, BX_CPU_C::get_laddr64(seg, ea), v); return 0; }
++static Bit64u nj_h_ld32(Bit32u seg, Bit64u ea, Bit64u) { return BX_CPU_C::read_linear_dword(seg, BX_CPU_C::get_laddr64(seg, ea)); }
++static Bit64u nj_h_st32(Bit32u seg, Bit64u ea, Bit64u v) { BX_CPU_C::write_linear_dword(seg, BX_CPU_C::get_laddr64(seg, ea), (Bit32u) v); return 0; }
++static Bit64u nj_h_ld64s(Bit32u, Bit64u ea, Bit64u) { return BX_CPU_C::stack_read_qword(ea); }
++static Bit64u nj_h_st64s(Bit32u, Bit64u ea, Bit64u v) { BX_CPU_C::stack_write_qword(ea, v); return 0; }
++static Bit64u nj_h_push64(Bit32u, Bit64u v, Bit64u) { BX_CPU_C::push_64(v); return 0; }
++static Bit64u nj_h_pop64(Bit32u, Bit64u, Bit64u) { return BX_CPU_C::pop_64(); }
++static Bit64u nj_h_ld8(Bit32u seg, Bit64u ea, Bit64u) { return BX_CPU_C::read_linear_byte(seg, BX_CPU_C::get_laddr64(seg, ea)); }
++static Bit64u nj_h_ld16(Bit32u seg, Bit64u ea, Bit64u) { return BX_CPU_C::read_linear_word(seg, BX_CPU_C::get_laddr64(seg, ea)); }
++
++static void call_helper(nj_helper_t h) { i32c((Bit32s)(uintptr_t) h); b1(OP_CALLI); bu(1); bu(0); }
++
++// effective address (as64 only) onto the stack
++static void eaddr64(const bxInstruction_c *i)
++{
++  greg(i->sibBase());
++  i64c(i->displ32s()); b1(OP_I64ADD);
++  if (i->sibIndex() != 4) {
++    greg(i->sibIndex());
++    if (i->sibScale()) { i64c(i->sibScale()); b1(OP_I64SHL); }
++    b1(OP_I64ADD);
++  }
++}
++
++// Data load of sz bytes with the DTLB hit path inline (as read_linear_{byte,word,dword,qword} in access2.cc: same index,
++// same lpf/alignment compare, same access-bit check); on a miss the state is written back and the C helper runs the full
++// path (page walk, MMIO, faults). The loaded value (zero-extended to i64) is left on the wasm stack. Uses T2, T3 and E.
++// prev_rip/icount are committed only around the helper call (and the icount commit is undone after it returns), so the
++// caller keeps its pending count.
++static unsigned nj_fastld = 1;   // 0: always call the helper (A/B switch, page query jitfast=0)
++extern "C" EMSCRIPTEN_KEEPALIVE void nj_set_fast(int f) { nj_fastld = (unsigned) f; }
++static void emit_load(const bxInstruction_c *i, unsigned sz, nj_helper_t slow)
++{
++  const unsigned len = sz - 1;
++  unsigned seg = i->seg();
++  eaddr64(i); lset(L_T2);
++  if (! nj_fastld) {
++    if (nj_pending) {
++      st64_pre(); lget(L_RIP); i64c(i->ilen()); b1(OP_I64SUB); st64(A_PREVRIP);
++      st64_pre(); ld64(A_ICOUNT); i64c(nj_pending); b1(OP_I64ADD); st64(A_ICOUNT);
++    }
++    flush_state(); store_rip();
++    i32c(seg); lget(L_T2); i64c(0); call_helper(slow);
++    if (nj_pending) { lset(L_T3); st64_pre(); ld64(A_ICOUNT); i64c(nj_pending); b1(OP_I64SUB); st64(A_ICOUNT); lget(L_T3); }
++    return;
++  }
++  lget(L_T2);
++  if (seg >= BX_SEG_REG_FS) { ld64((uintptr_t) &BX_CPU_THIS_PTR sregs[seg].cache.u.segment.base); b1(OP_I64ADD); }
++  lset(L_T3);
++  // E = &DTLB.entry[((u32(laddr) + len) & ((size - 1) << 12)) >> 12]
++  lget(L_T3); b1(OP_I32WRAP); i32c(len); b1(0x6a); i32c((BX_DTLB_SIZE - 1) << 12); b1(0x71); i32c(12); b1(0x76);
++  i32c(sizeof(bx_TLB_entry)); b1(0x6c); i32c((Bit32s)(uintptr_t) &BX_CPU_THIS_PTR DTLB.entry[0]); b1(0x6a); lset(L_E);
++  // entry->lpf == (laddr & (LPF_MASK | (len & alignment_check_mask)))
++  lget(L_E); b1(OP_I64LOAD); bu(3); bu(offsetof(bx_TLB_entry, lpf));
++  lget(L_T3); i64c((Bit64s) LPF_MASK);
++  i32c(0); b1(OP_I32LOAD); bu(2); bu((uintptr_t) &BX_CPU_THIS_PTR alignment_check_mask); i32c(len); b1(0x71); b1(0xad);
++  b1(OP_I64OR); b1(OP_I64AND); b1(0x51);
++  // && (entry->accessBits & (1 << user_pl)) != 0
++  lget(L_E); b1(OP_I32LOAD); bu(2); bu(offsetof(bx_TLB_entry, accessBits));
++  i32c(1); i32c(0); b1(0x2d); bu(0); bu((uintptr_t) &BX_CPU_THIS_PTR user_pl); b1(0x74); b1(0x71);
++  i32c(0); b1(0x47); b1(0x71);
++  b1(OP_IF); b1(0x7e);
++  {
++    lget(L_E); b1(OP_I32LOAD); bu(2); bu(offsetof(bx_TLB_entry, hostPageAddr));
++    lget(L_T3); b1(OP_I32WRAP); i32c(0xfff); b1(0x71); b1(0x72);
++    b1(sz == 8 ? 0x29 : sz == 4 ? 0x35 : sz == 2 ? 0x33 : 0x31); bu(0); bu(0);
++  }
++  b1(0x05);   // else: full path through the helper
++  {
++    bool srd[16]; for (int r = 0; r < 16; r++) srd[r] = rd[r]; bool sfd = fl_dirty;
++    if (nj_pending) {
++      st64_pre(); lget(L_RIP); i64c(i->ilen()); b1(OP_I64SUB); st64(A_PREVRIP);
++      st64_pre(); ld64(A_ICOUNT); i64c(nj_pending); b1(OP_I64ADD); st64(A_ICOUNT);
++    }
++    flush_state(); store_rip();
++    i32c(seg); lget(L_T2); i64c(0); call_helper(slow);
++    if (nj_pending) { lset(L_T3); st64_pre(); ld64(A_ICOUNT); i64c(nj_pending); b1(OP_I64SUB); st64(A_ICOUNT); lget(L_T3); }
++    for (int r = 0; r < 16; r++) rd[r] = srd[r]; fl_dirty = sfd;
++  }
++  b1(OP_END);
++}
++
++// flags (exactly as SET_FLAGS_OSZAPC_* / SET_FLAGS_OSZAP_* in lazy_flags.h); operands in T0 (op1), T1 (op2), T2 (result)
++static void flags_arith(bool sub, int sz)
++{
++  bool is32 = (sz == 32);
++  // carries
++  if (! sub) {   // (op1 & op2) | ((op1 | op2) & ~res)
++    lget(L_T0); lget(L_T1); b1(OP_I64AND);
++    lget(L_T0); lget(L_T1); b1(OP_I64OR); lget(L_T2); i64c(-1); b1(OP_I64XOR); b1(OP_I64AND);
++    b1(OP_I64OR);
++  } else {       // (~op1 & op2) | ((~op1 ^ op2) & res)
++    lget(L_T0); i64c(-1); b1(OP_I64XOR); lget(L_T1); b1(OP_I64AND);
++    lget(L_T0); i64c(-1); b1(OP_I64XOR); lget(L_T1); b1(OP_I64XOR); lget(L_T2); b1(OP_I64AND);
++    b1(OP_I64OR);
++  }
++  lset(L_T3);
++  if (sz == 8) {   // (c & AF) | (u32)(c << 24); result (Bit8s)
++    lget(L_T3); i64c(8); b1(OP_I64AND); lget(L_T3); i64c(24); b1(OP_I64SHL); mask32(); b1(OP_I64OR); lset(L_AUX);
++    lget(L_T2); b1(0xc2); lset(L_RES);   // i64.extend8_s
++    fl_loaded = fl_dirty = true;
++    return;
++  }
++  if (is32) { lget(L_T3); i64c(0xFFFF00FELL); b1(OP_I64AND); lset(L_AUX); }
++  else { lget(L_T3); i64c(8); b1(OP_I64AND); lget(L_T3); i64c(62); b1(OP_I64SHRU); i64c(30); b1(OP_I64SHL); b1(OP_I64OR); lset(L_AUX); }
++  lget(L_T2); if (is32) b1(OP_I64EXT32S); lset(L_RES);
++  fl_loaded = fl_dirty = true;
++}
++static void flags_logic(bool is32)
++{
++  i64c(0); lset(L_AUX);
++  lget(L_T2); if (is32) b1(OP_I64EXT32S); lset(L_RES);
++  fl_loaded = fl_dirty = true;
++}
++// INC/DEC: SET_FLAGS_OSZAP_{ADD,SUB}_{64,32}(op1, 0, res); r in T2 (result), T0 = op1
++static void flags_incdec(bool dec, bool is32)
++{
++  load_flags();
++  if (! dec) { lget(L_T0); lget(L_T2); i64c(-1); b1(OP_I64XOR); b1(OP_I64AND); }   // op1 & ~res
++  else { lget(L_T0); i64c(-1); b1(OP_I64XOR); lget(L_T2); b1(OP_I64AND); }        // ~op1 & res
++  if (is32) mask32();
++  lset(L_T3);
++  if (is32) { lget(L_T3); i64c(0xFFFF00FELL); b1(OP_I64AND); lset(L_T3); }
++  else { lget(L_T3); i64c(8); b1(OP_I64AND); lget(L_T3); i64c(62); b1(OP_I64SHRU); i64c(30); b1(OP_I64SHL); b1(OP_I64OR); lset(L_T3); }
++  // delta_c = (aux ^ temp) & CF; delta_c ^= delta_c >> 1; aux = (u32)(temp ^ delta_c)
++  lget(L_AUX); lget(L_T3); b1(OP_I64XOR); i64c(0x80000000LL); b1(OP_I64AND); lset(L_T1);
++  lget(L_T1); lget(L_T1); i64c(1); b1(OP_I64SHRU); b1(OP_I64XOR); lset(L_T1);
++  lget(L_T3); lget(L_T1); b1(OP_I64XOR); mask32(); lset(L_AUX);
++  lget(L_T2); if (is32) b1(OP_I64EXT32S); lset(L_RES);
++  fl_dirty = true;
++}
++
++static void alu(int a, int sz, bool flags_needed)
++{
++  bool is32 = (sz == 32);
++  // T0 = op1, T1 = op2 already set (32-bit: masked)
++  switch (a) {
++    case A_ADD: lget(L_T0); lget(L_T1); b1(OP_I64ADD); break;
++    case A_SUB: case A_CMP: lget(L_T0); lget(L_T1); b1(OP_I64SUB); break;
++    case A_AND: case A_TEST: lget(L_T0); lget(L_T1); b1(OP_I64AND); break;
++    case A_OR: lget(L_T0); lget(L_T1); b1(OP_I64OR); break;
++    case A_XOR: lget(L_T0); lget(L_T1); b1(OP_I64XOR); break;
++  }
++  if (is32) mask32();
++  lset(L_T2);
++  if (flags_needed) {
++    if (a == A_ADD) flags_arith(false, sz);
++    else if (a == A_SUB || a == A_CMP) flags_arith(true, sz);
++    else flags_logic(is32);
++  }
++  else { fl_loaded = false; fl_dirty = false; }   // flags dead: a later full flag write overwrites them (see liveness)
++}
++
++// Jcc condition as i32 0/1 from the cached lazy flags (getB_OF/CF/ZF/SF in lazy_flags.h)
++static void fbit(int f)
++{
++  switch (f) {
++    case 0: lget(L_AUX); i64c(1LL << 30); b1(OP_I64ADD); i64c(31); b1(OP_I64SHRU); i64c(1); b1(OP_I64AND); b1(OP_I32WRAP); break;  // OF
++    case 1: lget(L_AUX); i64c(31); b1(OP_I64SHRU); i64c(1); b1(OP_I64AND); b1(OP_I32WRAP); break;                              // CF
++    case 2: lget(L_RES); b1(OP_I64EQZ); break;                                                                                 // ZF
++    case 4: lget(L_RES); i64c(63); b1(OP_I64SHRU); lget(L_AUX); b1(OP_I64XOR); i64c(1); b1(OP_I64AND); b1(OP_I32WRAP); break; // SF
++  }
++}
++static void emit_cond(int cc)
++{
++  switch (cc >> 1) {
++    case 0: fbit(0); break;
++    case 1: fbit(1); break;
++    case 2: fbit(2); break;
++    case 3: fbit(1); fbit(2); b1(0x72); break;                  // CF | ZF
++    case 4: fbit(4); break;
++    case 6: fbit(4); fbit(0); b1(0x73); break;                  // SF ^ OF
++    case 7: fbit(2); fbit(4); fbit(0); b1(0x73); b1(0x72); break; // ZF | (SF ^ OF)
++  }
++  if (cc & 1) b1(0x45);                                       // i32.eqz: negated condition
++}
++
++static unsigned shift_count(const bxInstruction_c *i, int k) { return i->Ib() & ((k == K_SHR64 || k == K_SHL64) ? 0x3f : 0x1f); }
++static bool nj_writes_all_flags(int k, const bxInstruction_c *i)
++{
++  switch (k) {
++    case K_ALURR64: case K_ALURI64: case K_ALURR32: case K_ALURI32: case K_ZERO32: case K_TESTI32: case K_TESTI64:
++    case K_ALUM32: case K_ALUM64: case K_CMPMI32: case K_CMPMI64: case K_CMPMB: return true;
++    case K_SHR32: case K_SHL32: case K_SHR64: case K_SHL64: return shift_count(i, k) != 0;
++    default: return false;
++  }
++}
++static bool nj_is_load(int k)
++{
++  return k == K_LD64 || k == K_LD32 || k == K_MOVZXB || k == K_MOVZXW || k == K_ALUM32 || k == K_ALUM64 ||
++    k == K_CMPMI32 || k == K_CMPMI64 || k == K_CMPMB;
++}
++static bool nj_reads_flags(int k) { return k == K_JCC || k == K_CMOV32 || k == K_CMOV64; }
++static bool nj_can_fault(int k)
++{
++  return (k >= K_LD64 && k <= K_POP64) || k == K_MOVZXB || k == K_MOVZXW || k == K_ALUM32 || k == K_ALUM64 ||
++    k == K_CMPMI32 || k == K_CMPMI64 || k == K_CMPMB;
++}
++
++// emit one trace as the body of a wasm function; returns false if the trace is not worth compiling
++static bool nj_emit_trace(nj_batch *B, int bi, bxInstruction_c *tr, bxInstruction_c **privp)
++{
++  const nj_cls *cls[BX_MAX_TRACE_LENGTH + 1];
++  int n = 0;
++  while (n <= BX_MAX_TRACE_LENGTH && tr[n].ilen() != 0) {
++    if (n > 0 && (uintptr_t) tr[n].execute1 >= nj_tbase) { n++; break; }   // merged copy of another compiled trace: tail-call it
++    n++;
++  }
++  if (n == 0 || n > BX_MAX_TRACE_LENGTH) return false;
++  int ninl = 0;
++  for (int k = 0; k < n; k++) {
++    cls[k] = ((uintptr_t) tr[k].execute1 >= nj_tbase) ? NULL : nj_classify(&tr[k]);
++    if (cls[k] && cls[k]->k == K_JCC && k == n - 1) cls[k] = NULL;   // a branch that ends the trace runs in its handler
++    if (cls[k]) ninl++;
++  }
++  if (ninl == 0 && ! (nj_mask & 0x80000000u)) return false;
++  if (n < 2 && ninl == 0) return false;
++  // flag liveness (flags live at the end, before any fallback/faulting instruction and before INC/DEC)
++  bool need[BX_MAX_TRACE_LENGTH + 1];
++  bool live = true;
++  for (int k = n - 1; k >= 0; k--) {
++    need[k] = live || ! (nj_mask & 0x100);
++    int kk = cls[k] ? cls[k]->k : K_NONE;
++    if (! cls[k] || nj_can_fault(kk) || nj_reads_flags(kk) || kk == K_INC64 || kk == K_DEC64 || kk == K_INC32 || kk == K_DEC32) live = true;
++    else if (nj_writes_all_flags(kk, &tr[k])) live = false;
++  }
++  // a branch at the end is always run by its handler (last instruction tail call), so last-ness only matters for inline ones
++  nj_bl = 0; nj_overflow = false;
++  bu(2); bu(NJ_NLOCALS); b1(0x7e); bu(1); b1(0x7f);   // locals: 23 x i64, 1 x i32
++  forget_state(); nj_pending = 0;
++  ld64(A_RIP); lset(L_RIP);                  // the caller already advanced RIP past instruction 0
++  add_stat(&nj_st.entries, 1);
++#ifdef NJ_STATS
++  i32c(0); i32c((Bit32s)(uintptr_t) tr); b1(0x36); bu(2); bu((uintptr_t) &nj_last);   // debug: last entered trace
++#endif
++  unsigned inl_done = 0, fb_done = 0;
++  bxInstruction_c *priv = *privp;
++  for (int k = 0; k < n; k++) {
++    bxInstruction_c *i = &tr[k];
++    const nj_cls *c = cls[k];
++    bool last = (k == n - 1);
++    if (! c || (last && 0)) {
++      commit();
++      if (k > 0) { lget(L_RIP); i64c(i->ilen()); b1(OP_I64ADD); lset(L_RIP); }
++      flush_state(); store_rip();
++      if (last) {
++        add_stat(&nj_st.inl, inl_done); add_stat(&nj_st.fb, fb_done + 1); fb_stat(i);
++        i32c((Bit32s)(uintptr_t) i); i32c((Bit32s)(uintptr_t) i->execute1); b1(OP_RCALLI); bu(0); bu(0);
++        nj_st.fb_static++;
++        break;
++      }
++      // private copy + sentinel, so that the chained handler returns here
++      priv[0] = *i;
++      priv[1] = *i; priv[1].setILen(0); priv[1].execute1 = (BxExecutePtr_tR) nj_sentinel;
++      fb_stat(i);
++      lget(L_RIP); lset(L_T3);                                   // fall-through RIP
++      i32c(0); i32c(1); b1(0x36); bu(2); bu((uintptr_t) &nj_nolink);
++      i32c((Bit32s)(uintptr_t) priv); i32c((Bit32s)(uintptr_t) i->execute1); b1(OP_CALLI); bu(0); bu(0);
++      i32c(0); i32c(0); b1(0x36); bu(2); bu((uintptr_t) &nj_nolink);
++      priv += 2;
++      fb_done++; nj_st.fb_static++;
++      forget_state();
++      ld64(A_RIP); lset(L_RIP);
++      i32c(0); b1(OP_I32LOAD); bu(2); bu(A_ASYNC);
++      lget(L_RIP); lget(L_T3); b1(0x52); b1(0x72);                // async_event | (RIP != fall-through: taken branch)
++      b1(OP_IF); b1(0x40); add_stat(&nj_st.inl, inl_done); add_stat(&nj_st.fb, fb_done); b1(OP_RET); b1(OP_END);
++      continue;
++    }
++    if (c->k == K_JCC) {
++      // not taken: continue inline; taken: write the state back and tail-call the branch's own handler on the original
++      // trace (it re-reads the flags, branches and links exactly as in the interpreter)
++      if (k > 0) { lget(L_RIP); i64c(i->ilen()); b1(OP_I64ADD); lset(L_RIP); }
++      load_flags();
++      emit_cond(c->a);
++      b1(OP_IF); b1(0x40);
++      { bool srd[16]; for (int r = 0; r < 16; r++) srd[r] = rd[r]; bool sfd = fl_dirty;
++        if (nj_pending) {
++          st64_pre(); lget(L_RIP); i64c(i->ilen()); b1(OP_I64SUB); st64(A_PREVRIP);
++          st64_pre(); ld64(A_ICOUNT); i64c(nj_pending); b1(OP_I64ADD); st64(A_ICOUNT);
++        }
++        flush_state(); store_rip();
++        add_stat(&nj_st.inl, inl_done); add_stat(&nj_st.fb, fb_done + 1);
++        i32c((Bit32s)(uintptr_t) i); i32c((Bit32s)(uintptr_t) i->execute1); b1(OP_RCALLI); bu(0); bu(0);
++        for (int r = 0; r < 16; r++) rd[r] = srd[r]; fl_dirty = sfd; }
++      b1(OP_END);
++      nj_pending++; inl_done++; nj_st.inl_static++;
++      continue;
++    }
++    // inline instruction
++    if (k > 0) {
++      if (nj_can_fault(c->k) && ! nj_is_load(c->k)) commit();
++      lget(L_RIP); i64c(i->ilen()); b1(OP_I64ADD); lset(L_RIP);
++    }
++    bool is32 = false;
++    switch (c->k) {
++      case K_NOP: break;
++      case K_MOVRR64: greg(i->src()); sreg(i->dst()); break;
++      case K_MOVRI64: i64c((Bit64s) i->Iq()); sreg(i->dst()); break;
++      case K_MOVRI64S: i64c((Bit64s)(Bit32s) i->Id()); sreg(i->dst()); break;
++      case K_MOVRR32: greg(i->src()); mask32(); sreg(i->dst()); break;
++      case K_MOVRI32: i64c((Bit64s)(Bit64u) i->Id()); sreg(i->dst()); break;
++      case K_ALURR32: is32 = true; /* fall through */
++      case K_ALURR64:
++        greg(i->dst()); if (is32) mask32(); lset(L_T0);
++        greg(i->src()); if (is32) mask32(); lset(L_T1);
++        alu(c->a, is32 ? 32 : 64, need[k]);
++        if (c->a != A_CMP && c->a != A_TEST) { lget(L_T2); sreg(i->dst()); }
++        break;
++      case K_ALURI32: is32 = true; /* fall through */
++      case K_ALURI64:
++        greg(i->dst()); if (is32) mask32(); lset(L_T0);
++        if (is32) i64c((Bit64s)(Bit64u) i->Id()); else i64c((Bit64s)(Bit32s) i->Id());
++        lset(L_T1);
++        alu(c->a, is32 ? 32 : 64, need[k]);
++        if (c->a != A_CMP && c->a != A_TEST) { lget(L_T2); sreg(i->dst()); }
++        break;
++      case K_INC32: case K_DEC32: is32 = true; /* fall through */
++      case K_INC64: case K_DEC64: {
++        bool dec = (c->k == K_DEC64 || c->k == K_DEC32);
++        greg(i->dst()); if (is32) mask32(); lset(L_T0);
++        lget(L_T0); i64c(dec ? -1 : 1); b1(OP_I64ADD); if (is32) mask32(); lset(L_T2);
++        flags_incdec(dec, is32);
++        lget(L_T2); sreg(i->dst());
++        break;
++      }
++      case K_LEA64: eaddr64(i); sreg(i->dst()); break;
++      case K_LEA32: eaddr64(i); mask32(); sreg(i->dst()); break;
++      case K_ZERO32:
++        i64c(0); sreg(i->dst());
++        if (need[k]) { i64c(0); lset(L_AUX); i64c(0); lset(L_RES); fl_loaded = fl_dirty = true; }
++        else fl_loaded = fl_dirty = false;
++        break;
++      case K_TESTI32: case K_TESTI64:
++        if (need[k]) { greg(i->dst()); if (c->k == K_TESTI32) mask32(); lset(L_T2); flags_logic(c->k == K_TESTI32); }
++        else fl_loaded = fl_dirty = false;
++        break;
++      case K_CMOV32: case K_CMOV64:   // select(src, dst, cond); the 32-bit form always clears the upper half
++        load_flags();
++        greg(i->src()); if (c->k == K_CMOV32) mask32();
++        greg(i->dst()); if (c->k == K_CMOV32) mask32();
++        emit_cond(c->a); b1(0x1b);
++        sreg(i->dst());
++        break;
++      case K_SHR32: case K_SHL32: case K_SHR64: case K_SHL64: {
++        bool is64 = (c->k == K_SHR64 || c->k == K_SHL64), right = (c->k == K_SHR32 || c->k == K_SHR64);
++        unsigned cnt = shift_count(i, c->k), w = is64 ? 64 : 32;
++        if (! cnt) { if (! is64) { greg(i->dst()); mask32(); sreg(i->dst()); } break; }   // no flag change
++        greg(i->dst()); if (! is64) mask32(); lset(L_T0);
++        lget(L_T0); i64c(cnt); b1(right ? OP_I64SHRU : OP_I64SHL); if (! is64) mask32(); lset(L_T2);
++        lget(L_T2); sreg(i->dst());
++        if (! need[k]) { fl_loaded = fl_dirty = false; break; }
++        // cf: SHR (op1 >> (cnt-1)) & 1, SHL (op1 >> (w-cnt)) & 1
++        lget(L_T0); i64c(right ? cnt - 1 : w - cnt); b1(OP_I64SHRU); i64c(1); b1(OP_I64AND); lset(L_T1);
++        // of: SHR bit(w-2)^bit(w-1) of the result, SHL cf ^ bit(w-1) of the result
++        if (right) { lget(L_T2); i64c(w - 2); b1(OP_I64SHRU); lget(L_T2); i64c(w - 1); b1(OP_I64SHRU); b1(OP_I64XOR); }
++        else { lget(L_T1); lget(L_T2); i64c(w - 1); b1(OP_I64SHRU); b1(OP_I64XOR); }
++        i64c(1); b1(OP_I64AND); lset(L_T3);
++        // SET_FLAGS_OSZAPC_LOGIC (aux 0) then set_flags_OxxxxC(of, cf): aux = ((of ^ cf) << 30) | (cf << 31)
++        lget(L_T3); lget(L_T1); b1(OP_I64XOR); i64c(30); b1(OP_I64SHL); lget(L_T1); i64c(31); b1(OP_I64SHL); b1(OP_I64OR); lset(L_AUX);
++        lget(L_T2); if (! is64) b1(OP_I64EXT32S); lset(L_RES);
++        fl_loaded = fl_dirty = true;
++        break;
++      }
++      default: {   // memory through helpers: write back state first (the helper can fault)
++        if (! nj_is_load(c->k)) { flush_state(); store_rip(); }   // loads: emit_load writes back on its slow path only
++        switch (c->k) {
++          case K_LD64: emit_load(i, 8, nj_h_ld64); sreg(i->dst()); break;
++          case K_LD32: emit_load(i, 4, nj_h_ld32); sreg(i->dst()); break;
++          case K_LD64S:
++            i32c(i->seg()); eaddr64(i); i64c(0); call_helper(nj_h_ld64s);
++            sreg(i->dst());
++            break;
++          case K_ST64: case K_ST32: case K_ST64S:
++            i32c(i->seg()); eaddr64(i); greg(i->src()); if (c->k == K_ST32) mask32();
++            call_helper(c->k == K_ST64 ? nj_h_st64 : c->k == K_ST32 ? nj_h_st32 : nj_h_st64s);
++            b1(OP_DROP);
++            break;
++          case K_ST64I:
++            i32c(i->seg()); eaddr64(i); i64c((Bit64s)(Bit32s) i->Id()); call_helper(nj_h_st64); b1(OP_DROP);
++            break;
++          case K_MOVZXB: emit_load(i, 1, nj_h_ld8); sreg(i->dst()); break;
++          case K_MOVZXW: emit_load(i, 2, nj_h_ld16); sreg(i->dst()); break;
++          case K_ALUM32: case K_ALUM64: {   // reg op= mem
++            bool m32 = (c->k == K_ALUM32);
++            emit_load(i, m32 ? 4 : 8, m32 ? nj_h_ld32 : nj_h_ld64); lset(L_T1);
++            greg(i->dst()); if (m32) mask32(); lset(L_T0);
++            alu(c->a, m32 ? 32 : 64, need[k]);
++            if (c->a != A_CMP) { lget(L_T2); sreg(i->dst()); }
++            break;
++          }
++          case K_CMPMI32: case K_CMPMI64: {  // CMP mem, imm
++            bool m32 = (c->k == K_CMPMI32);
++            emit_load(i, m32 ? 4 : 8, m32 ? nj_h_ld32 : nj_h_ld64); lset(L_T0);
++            if (m32) i64c((Bit64s)(Bit64u) i->Id()); else i64c((Bit64s)(Bit32s) i->Id());
++            lset(L_T1);
++            alu(A_CMP, m32 ? 32 : 64, need[k]);
++            break;
++          }
++          case K_CMPMB: {                    // CMP mem8, reg8 (legacy high-byte registers without REX)
++            emit_load(i, 1, nj_h_ld8); lset(L_T0);
++            unsigned r = i->src();
++            if ((r & 4) == 0 || i->extend8bitL()) { greg(r); i64c(0xff); b1(OP_I64AND); }
++            else { greg(r - 4); i64c(8); b1(OP_I64SHRU); i64c(0xff); b1(OP_I64AND); }
++            lset(L_T1);
++            alu(A_CMP, 8, need[k]);
++            break;
++          }
++          case K_PUSH64:
++            if (rd[4]) { st64_pre(); lget(L_R0 + 4); st64(A_reg(4)); rd[4] = false; }
++            i32c(0); greg(i->dst()); i64c(0); call_helper(nj_h_push64); b1(OP_DROP);
++            rl[4] = false;
++            break;
++          case K_POP64:
++            i32c(0); i64c(0); i64c(0); call_helper(nj_h_pop64);
++            rl[4] = false; rd[4] = false;
++            sreg(i->dst());   // POP RSP: Bochs writes the popped value after RSP += 8, same here
++            break;
++        }
++        break;
++      }
++    }
++    nj_pending++; inl_done++; nj_st.inl_static++;
++    if (c->k == K_ST64 || c->k == K_ST32 || c->k == K_ST64S || c->k == K_ST64I || c->k == K_PUSH64) {
++      // a write can hit a code page (SMC): the interpreter stops the trace when async_event is set
++      i32c(0); b1(OP_I32LOAD); bu(2); bu(A_ASYNC);
++      b1(OP_IF); b1(0x40);
++      { bool srd[16]; for (int r = 0; r < 16; r++) srd[r] = rd[r]; bool sfd = fl_dirty; unsigned sp = nj_pending;
++        commit(); flush_state(); store_rip(); add_stat(&nj_st.inl, inl_done); add_stat(&nj_st.fb, fb_done); b1(OP_RET);
++        for (int r = 0; r < 16; r++) rd[r] = srd[r]; fl_dirty = sfd; nj_pending = sp; }
++      b1(OP_END);
++    }
++    if (last) {
++      // continue into the trace's end-of-trace dummy exactly like BX_NEXT_INSTR does
++      commit(); flush_state(); store_rip();
++      add_stat(&nj_st.inl, inl_done); add_stat(&nj_st.fb, fb_done);
++      i32c(0); b1(OP_I32LOAD); bu(2); bu(A_ASYNC);
++      b1(OP_IF); b1(0x40); b1(OP_RET); b1(OP_END);
++      i32c((Bit32s)(uintptr_t) &tr[n]); i32c((Bit32s)(uintptr_t) tr[n].execute1); b1(OP_RCALLI); bu(0); bu(0);
++    }
++  }
++  b1(OP_END);
++  if (nj_overflow) return false;
++  *privp = priv;
++  B->t[bi].i = tr; B->t[bi].orig0 = tr[0].execute1; B->t[bi].ilen0 = tr[0].ilen();
++  return true;
++}
++
++static void mput(const void *p, unsigned n)
++{
++  if (nj_modlen + n > nj_modcap) { nj_modcap = (nj_modlen + n) * 2; nj_mod = (Bit8u *) realloc(nj_mod, nj_modcap); }
++  memcpy(nj_mod + nj_modlen, p, n); nj_modlen += n;
++}
++static void mu(Bit64u v) { Bit8u t[10]; int l = 0; do { Bit8u c = v & 0x7f; v >>= 7; if (v) c |= 0x80; t[l++] = c; } while (v); mput(t, l); }
++static unsigned ulen(Bit64u v) { unsigned l = 0; do { v >>= 7; l++; } while (v); return l; }
++
++static Bit8u *nj_fb; static unsigned nj_fblen, nj_fbcap;   // concatenated function bodies (each: size + body)
++static void fput(const void *p, unsigned n)
++{
++  if (nj_fblen + n > nj_fbcap) { nj_fbcap = (nj_fblen + n) * 2 + 4096; nj_fb = (Bit8u *) realloc(nj_fb, nj_fbcap); }
++  memcpy(nj_fb + nj_fblen, p, n); nj_fblen += n;
++}
++
++static void nj_pump(void)
++{
++  if (! nj_qn || nj_inflight >= NJ_INFLIGHT) return;
++  double t0 = emscripten_get_now();
++  nj_batch *B = (nj_batch *) calloc(1, sizeof(nj_batch));
++  B->gen = nj_gen;
++  B->priv = (bxInstruction_c *) malloc(sizeof(bxInstruction_c) * 2 * BX_MAX_TRACE_LENGTH * NJ_MAXB);
++  bxInstruction_c *priv = B->priv;
++  nj_fblen = 0;
++  int qi = 0;
++  while (qi < nj_qn && B->n < NJ_MAXB) {
++    bxInstruction_c *tr = nj_q[qi++];
++    if (tr->ilen() == 0 || (uintptr_t) tr->execute1 >= nj_tbase) continue;
++    if (! nj_emit_trace(B, B->n, tr, &priv)) continue;
++    Bit8u t[10]; unsigned l = 0; Bit64u v = nj_bl; do { Bit8u c = v & 0x7f; v >>= 7; if (v) c |= 0x80; t[l++] = c; } while (v);
++    fput(t, l); fput(nj_body, nj_bl);
++    B->n++;
++  }
++  memmove(nj_q, nj_q + qi, sizeof(nj_q[0]) * (nj_qn - qi)); nj_qn -= qi;
++  if (B->n == 0) { free(B->priv); free(B); return; }
++  // module
++  nj_modlen = 0;
++  static const Bit8u hdr[] = { 0, 'a', 's', 'm', 1, 0, 0, 0 };
++  mput(hdr, 8);
++  // types: 0 = (i32) -> (), 1 = (i32, i64, i64) -> i64
++  static const Bit8u types[] = { 1, 12, 2, 0x60, 1, 0x7f, 0, 0x60, 3, 0x7f, 0x7e, 0x7e, 1, 0x7e };
++  mput(types, sizeof(types));
++  // imports: e.m = shared memory (min 1, max 65536), e.t = funcref table (min 1)
++  static const Bit8u imps[] = { 2, 19, 2,1, 'e', 1, 'm', 2, 3, 1, 0x80, 0x80, 0x04, 1, 'e', 1, 't', 1, 0x70, 0, 1 };
++  mput(imps, sizeof(imps));
++  // functions
++  { Bit8u s = 3; mput(&s, 1); mu(ulen(B->n) + B->n); mu(B->n); for (int k = 0; k < B->n; k++) { Bit8u z = 0; mput(&z, 1); } }
++  // exports f<k>
++  { unsigned sz = ulen(B->n); char nm[16];
++    for (int k = 0; k < B->n; k++) { int l = snprintf(nm, sizeof(nm), "f%d", k); sz += 1 + l + 1 + ulen(k); }
++    Bit8u s = 7; mput(&s, 1); mu(sz); mu(B->n);
++    for (int k = 0; k < B->n; k++) { int l = snprintf(nm, sizeof(nm), "f%d", k); mu(l); mput(nm, l); Bit8u z = 0; mput(&z, 1); mu(k); } }
++  // code
++  { Bit8u s = 10; mput(&s, 1); mu(ulen(B->n) + nj_fblen); mu(B->n); mput(nj_fb, nj_fblen); }
++  Bit32u id = nj_nbatch++ % NJ_MAXBATCH;
++  if (nj_batches[id]) { /* ring wrapped onto a batch still in flight: drop the new one */ free(B->priv); free(B); return; }
++  nj_batches[id] = B;
++  B->t0 = emscripten_get_now();
++  nj_st.traces += B->n; nj_st.batches++; nj_st.bytes += nj_modlen;
++  nj_st.emit_us += (Bit64u) ((B->t0 - t0) * 1000);
++  nj_inflight++;
++  nj_js_submit((int)(uintptr_t) nj_mod, nj_modlen, B->n, id);
++}
++
++extern "C" EMSCRIPTEN_KEEPALIVE void nj_install(int b, int k, int idx)
++{
++  nj_batch *B = nj_batches[b];
++  if (! B) return;
++  B->fidx[k] = idx;
++  nj_trace *t = &B->t[k];
++  if ((uintptr_t) idx < nj_tbase) nj_tbase = idx;   // never: tbase is fixed at init, kept for safety
++  if (B->gen == nj_gen && t->i->execute1 == t->orig0 && t->i->ilen() == t->ilen0) {
++    t->i->execute1 = (BxExecutePtr_tR)(uintptr_t) idx;
++    nj_st.installed++;
++  }
++  else nj_st.discarded++;
++}
++
++extern "C" EMSCRIPTEN_KEEPALIVE void nj_batch_done(int b, int failed)
++{
++  nj_batch *B = nj_batches[b];
++  nj_inflight--;
++  if (! B) return;
++  nj_st.compile_us += (Bit64u) ((emscripten_get_now() - B->t0) * 1000);
++  if (failed) nj_st.failed++;
++}
++
++// called between main-loop slices (no guest code running): emit queued traces, free batches of old generations
++void nitro_jit_slice_end(void)
++{
++  if (! nj_hot) {
++    nj_hot = (Bit16u *) calloc(BxICacheMemPool, sizeof(Bit16u));
++    nj_tbase = nj_js_tbase();
++  }
++  nj_debug_dump();
++  nj_fbh_dump();
++  static Bit32u scanned_gen = 1;
++  for (Bit32u b = 0; scanned_gen != nj_gen && b < NJ_MAXBATCH; b++) {
++    nj_batch *B = nj_batches[b];
++    if (b == NJ_MAXBATCH - 1) scanned_gen = nj_gen;
++    if (B && B->gen != nj_gen && B->fidx[B->n - 1] != 0) {   // completed batch of a flushed generation: nothing can reach it
++      for (int k = 0; k < B->n; k++) if (B->fidx[k]) nj_js_remove(B->fidx[k]);
++      free(B->priv); free(B); nj_batches[b] = NULL;
++    }
++  }
++  nj_pump();
++}
++
++extern "C" EMSCRIPTEN_KEEPALIVE void *nj_stats_ptr(void) { return &nj_st; }
++
++#endif // NITRO_JIT
+diff --git a/bochs/main.cc b/bochs/main.cc
+index 19b334c..b2c2fc9 100644
+--- a/bochs/main.cc
++++ b/bochs/main.cc
+@@ -1025,6 +1025,33 @@ bool load_and_init_display_lib(void)
+   return (bx_gui != NULL);
+ }
+ 
++#if defined(__EMSCRIPTEN__) && defined(NITRO_YIELD)
++#include <emscripten.h>
++#include <emscripten/em_js.h>
++#ifdef NITRO_JIT
++extern void nitro_jit_slice_end(void);
++#endif
++// NitroOS prototype: one main-loop slice = ~8 ms of guest execution, then back to the worker's event loop.
++// Driven by a MessageChannel inside the worker (Emscripten's own setImmediate main loop posts to the page from a worker).
++extern "C" EMSCRIPTEN_KEEPALIVE int nitro_slice(void)
++{
++  double t0 = emscripten_get_now();
++  do {
++    BX_CPU(0)->cpu_loop();
++    if (bx_pc_system.kill_bochs_request) return 0;
++  } while (emscripten_get_now() - t0 < 8.0);
++#ifdef NITRO_JIT
++  nitro_jit_slice_end();
++#endif
++  return 1;
++}
++EM_JS(void, nitro_start_loop, (void), {
++  const ch = new MessageChannel();
++  ch.port1.onmessage = () => { if (_nitro_slice()) ch.port2.postMessage(0); };
++  ch.port2.postMessage(0);
++});
++#endif
++
+ int bx_begin_simulation(int argc, char *argv[])
+ {
+   bx_user_quit = 0;
+@@ -1102,6 +1129,11 @@ int bx_begin_simulation(int argc, char *argv[])
+       if (BX_SMP_PROCESSORS == 1) {
+         // only one processor, run as fast as possible by not messing with
+         // quantums and loops.
++#if defined(__EMSCRIPTEN__) && defined(NITRO_YIELD)
++        // NitroOS prototype: give the worker's event loop a turn every few ms (async wasm compiles, messages)
++        nitro_start_loop();
++        emscripten_exit_with_live_runtime();
++#endif
+         while (1) {
+           BX_CPU(0)->cpu_loop();
+           if (bx_pc_system.kill_bochs_request)
+-- 
+2.53.0
+

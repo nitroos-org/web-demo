@@ -1,0 +1,57 @@
+From 670f75e230337240d05d98e9b5f81d32b6e14cd5 Mon Sep 17 00:00:00 2001
+From: Tomas Srnka <tomas.srnka@gmail.com>
+Date: Mon, 7 Dec 2026 17:55:48 +0000
+Subject: [PATCH] vga: write a whole linear frame buffer access at once
+
+The VBE memory handler wrote one byte per mem_write() call and computed the dirty tile of every byte with three divisions. An access that lies entirely in video memory and entirely on (or entirely off) the visible screen is now copied with one memcpy, and only the tiles it touches are marked: the same video memory and the same dirty tiles as before. Other accesses keep the per-byte path.
+---
+ bochs/iodev/display/vga.cc | 33 +++++++++++++++++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/bochs/iodev/display/vga.cc b/bochs/iodev/display/vga.cc
+index 66fb0cf95..006e23d3b 100644
+--- a/bochs/iodev/display/vga.cc
++++ b/bochs/iodev/display/vga.cc
+@@ -747,6 +747,39 @@ bool bx_vga_c::mem_write_handler(bx_phy_address addr, unsigned len, void *data,
+ {
+   bx_vga_c *class_ptr = (bx_vga_c *) param;
+   Bit8u *data_ptr;
++#ifdef BX_LITTLE_ENDIAN
++  // Linear frame buffer of a VBE mode (not the 16-colour one): the whole access at once instead of one mem_write() per byte.
++  // The result is the same as the per-byte path below: the same bytes in video memory and the same dirty tiles (one mark per
++  // tile the access touches: its first pixel, then every pixel that starts a tile column or a row). An access that lies partly
++  // outside video memory, or partly on and partly off the visible screen, takes the per-byte path.
++  if (class_ptr->vbe.enabled && (class_ptr->vbe.bpp != VBE_DISPI_BPP_4) && (addr >= class_ptr->vbe.base_address) &&
++      ((Bit64u)(addr - class_ptr->vbe.base_address) + len <= class_ptr->s.memsize) && (len > 0)) {
++    Bit32u offset = (Bit32u)(addr - class_ptr->vbe.base_address), last = offset + len - 1;
++    Bit32u vs = class_ptr->vbe.virtual_start, vss = class_ptr->vbe.visible_screen_size;
++    bool all_on = (offset >= vs) && (last - vs < vss), all_off = (last < vs) || ((offset >= vs) && (offset - vs >= vss));
++    if (all_on || all_off) {
++      memcpy(class_ptr->s.memory + offset, data, len);
++      if (all_on) {
++        unsigned m = class_ptr->vbe.bpp_multiplier, vx = class_ptr->vbe.virtual_xres;
++        Bit32u p = (offset - vs) / m, p1 = (last - vs) / m;
++        unsigned x = p % vx, y = p / vx;
++        for (;;) {
++          unsigned xt = x / X_TILESIZE, yt = y / Y_TILESIZE;
++          if ((yt < class_ptr->s.num_y_tiles) && (xt < class_ptr->s.num_x_tiles)) {
++            class_ptr->s.vga_mem_updated = 1;
++            SET_TILE_UPDATED(class_ptr->, xt, yt, 1);
++          }
++          unsigned step = X_TILESIZE - (x % X_TILESIZE);
++          if (x + step > vx) step = vx - x;
++          if (p1 - p < step) break;
++          p += step; x += step;
++          if (x >= vx) { x = 0; y++; }
++        }
++      }
++      return 1;
++    }
++  }
++#endif
+ #ifdef BX_LITTLE_ENDIAN
+   data_ptr = (Bit8u *) data;
+ #else // BX_BIG_ENDIAN
+-- 
+2.47.3
+

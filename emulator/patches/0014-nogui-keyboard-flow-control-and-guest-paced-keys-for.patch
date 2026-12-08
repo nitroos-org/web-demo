@@ -1,0 +1,53 @@
+From 2a1b44ef0dcba823dd9f4b4ef88d9d31054bd331 Mon Sep 17 00:00:00 2001
+From: Tomas Srnka <tomas.srnka@gmail.com>
+Date: Mon, 7 Dec 2026 04:59:02 +0000
+Subject: [PATCH 14/14] nogui: keyboard flow control and guest-paced keys for
+ queued page input
+
+A key event waits in the page's queue until the guest has read every scancode of the previous one and has been idle since or runs at IRQL 0 (at most 30 ms of emulated time), so the emulated keyboard never drops scancodes and the guest's i8042prt keyboard DPC is not re-entered by a new key.
+---
+ bochs/gui/nogui.cc | 24 ++++++++++++++++++++++++
+ 1 file changed, 24 insertions(+)
+
+diff --git a/bochs/gui/nogui.cc b/bochs/gui/nogui.cc
+index 8a09022..d3c18b1 100644
+--- a/bochs/gui/nogui.cc
++++ b/bochs/gui/nogui.cc
+@@ -240,10 +240,34 @@ static void nitro_handle_input(void)
+   nitro_read_cmds();
+ #endif
+   Bit32u h = __atomic_load_n(&nitro_q.head, __ATOMIC_ACQUIRE);
++  // keyboard flow control: the emulated keyboard holds 16 scancodes and drops what does not fit. A key event stays
++  // in the page's queue (and so does everything behind it, to keep the order) until the guest has read the previous one.
++  // Key events are also paced to the guest: the next one goes in only when the guest has read every scancode of the previous
++  // one and has been idle (CPU halted) since, or runs at IRQL 0, or NITRO_KEY_MAX_US of emulated time have passed.
++  // Likely reason (guest code read, not traced inside the guest): the NitroOS/ReactOS i8042prt keyboard DPC (i8042KbdDpcRoutine) hands its buffer to kbdclass and then subtracts the
++  // number of keys taken without moving the keys the ISR added meanwhile, so a key that arrives while that DPC runs makes the
++  // next DPC send an old key again and lose the new one. A scancode trace showed the guest reads every byte correctly while
++  // Notepad still gets doubled and missing characters. Once the guest is idle, its DPCs have run. (A real keyboard sends a key
++  // per ~1 ms at most; this is about the guest, not the keyboard.)
++  static bx_param_num_c *kbd_fill = NULL;
++  static bx_param_bool_c *kbd_outb = NULL;
++  static Bit64u key_usec = 0;
++  static bool idle_seen = true;
++  const Bit64u NITRO_KEY_MIN_US = 1000, NITRO_KEY_MAX_US = 30000;
++  if (kbd_fill == NULL) kbd_fill = SIM->get_param_num("keyboard.kbd_internal_buffer.num_elements", SIM->get_bochs_root());
++  if (kbd_outb == NULL) kbd_outb = SIM->get_param_bool("keyboard.controller.outb", SIM->get_bochs_root());
++  if (BX_CPU(0)->activity_state != BX_CPU_C::BX_ACTIVITY_STATE_ACTIVE) idle_seen = true;
+   while (nitro_q.tail != h) {
+     volatile Bit32s *e = nitro_q.ev[nitro_q.tail % NITRO_QLEN];
+     int t = e[0], a = e[1], b = e[2], c = e[3];
+     if (t == 1) {
++      Bit64u now = bx_pc_system.time_usec(), since = (now >= key_usec) ? now - key_usec : NITRO_KEY_MAX_US;
++      if (kbd_fill != NULL && kbd_fill->get() > 0) break;
++      if (kbd_outb != NULL && kbd_outb->get()) break;
++      if (since < NITRO_KEY_MIN_US) break;
++      // not idle yet: a running guest at IRQL 0 (CR8, x64) has no DPC in progress, so after 2 ms that is good enough too
++      if (!idle_seen && !(since >= 2 * NITRO_KEY_MIN_US && BX_CPU(0)->get_cr8() == 0) && since < NITRO_KEY_MAX_US) break;
++      key_usec = now; idle_seen = false;
+       DEV_kbd_gen_scancode((Bit32u) a | (b ? 0 : BX_KEY_RELEASED));
+     } else if (t == 2 && nitro_hdr != NULL && nitro_hdr->width > 1 && nitro_hdr->height > 1) {
+       int x = a * 0x7fff / (int) (nitro_hdr->width - 1), y = b * 0x7fff / (int) (nitro_hdr->height - 1);
+-- 
+2.53.0
+

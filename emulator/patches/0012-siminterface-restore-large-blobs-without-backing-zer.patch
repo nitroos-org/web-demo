@@ -1,0 +1,66 @@
+From aca0ba67413a1e1137f2c79ab70522fed96b8084 Mon Sep 17 00:00:00 2001
+From: Tomas Srnka <tomas.srnka@gmail.com>
+Date: Mon, 7 Dec 2026 04:27:32 +0000
+Subject: [PATCH 12/14] siminterface: restore large blobs without backing zero
+ blocks (guest RAM after a restore)
+
+A restored guest RAM is mostly zero. Reading it in 64 KiB blocks and leaving blocks that are zero in the file and already
+zero in memory untouched gives the same memory contents, but fresh host memory stays unbacked, so a restored machine
+no longer costs its full RAM size in host (browser) memory.
+---
+ bochs/gui/siminterface.cc | 32 ++++++++++++++++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/bochs/gui/siminterface.cc b/bochs/gui/siminterface.cc
+index e6d5c5c..89fdb23 100644
+--- a/bochs/gui/siminterface.cc
++++ b/bochs/gui/siminterface.cc
+@@ -1295,6 +1295,10 @@ static int bx_restore_getline(FILE *fp, char *line, int maxlen)
+   return (ret != NULL) ? len : 0;
+ }
+ 
++#ifndef BX_NITRO_ZERO_SKIP
++#define BX_NITRO_ZERO_SKIP 1
++#endif
++
+ static bool bx_shadow_data_read(FILE *fp, Bit8u *dst, Bit64u data_size, const char *path)
+ {
+   // Read in chunks so very large blobs don't rely on a single huge stdio call.
+@@ -1309,6 +1313,34 @@ static bool bx_shadow_data_read(FILE *fp, Bit8u *dst, Bit64u data_size, const ch
+   }
+ 
+   Bit64u pos = 0;
++#if BX_NITRO_ZERO_SKIP
++  // Large blobs (guest RAM): read through a small buffer and leave a block alone when it is zero in the file AND
++  // already zero in memory. Fresh host memory reads as zero without being backed, so a mostly empty guest RAM
++  // no longer costs its full size in host memory after a restore. Same result as the plain read.
++  if (data_size >= (Bit64u)(4 * 1024 * 1024)) {
++    static Bit8u zbuf[65536];
++    while (pos < data_size) {
++      size_t count = (size_t)(data_size - pos);
++      if (count > sizeof(zbuf)) count = sizeof(zbuf);
++      if (fread(zbuf, 1, count, fp) != count) {
++        BX_ERROR(("restore_bochs_param(): short read in '%s' at offset " FMT_LL "u", path, pos));
++        return false;
++      }
++      bool zero = true;
++      const Bit64u *z = (const Bit64u *)zbuf, *d = (const Bit64u *)(dst + (size_t)pos);
++      size_t words = count / 8;
++      for (size_t i = 0; i < words && zero; i++) zero = (z[i] == 0);
++      for (size_t i = words * 8; i < count && zero; i++) zero = (zbuf[i] == 0);
++      if (zero) {
++        for (size_t i = 0; i < words && zero; i++) zero = (d[i] == 0);
++        for (size_t i = words * 8; i < count && zero; i++) zero = (dst[(size_t)pos + i] == 0);
++      }
++      if (!zero) memcpy(dst + (size_t)pos, zbuf, count);
++      pos += count;
++    }
++    return true;
++  }
++#endif
+   while (pos < data_size) {
+     size_t count = (size_t)(data_size - pos);
+     if (count > chunk_size) count = chunk_size;
+-- 
+2.53.0
+

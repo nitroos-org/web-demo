@@ -1,0 +1,38 @@
+#!/usr/sbin/nft -f
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Tomas Srnka <tomas.srnka@gmail.com>
+# Firewall sketch for the relay host (adapt the interface name and the ssh source; test from a second session before you log out).
+# IN: ssh (from the admin address only), 80 (ACME http-01 + redirect) and 443 (the relay behind Caddy). Nothing else.
+# OUT of the relay user: only TCP 80/443/8080/8443 and DNS to public addresses: the same rules the relay enforces itself, enforced a second
+# time by the kernel, so that a bug in the relay cannot reach mail ports, ssh, private ranges or the provider's metadata service.
+flush ruleset
+define ADMIN_V4 = { 198.51.100.7 }            # replace: where ssh may come from
+table inet filter {
+	set private4 { type ipv4_addr; flags interval; elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/3 } }
+	set private6 { type ipv6_addr; flags interval; elements = { ::/127, 64:ff9b::/96, 100::/64, 2001:db8::/32, 2002::/16, fc00::/7, fe80::/10, ff00::/8 } }
+	chain input {
+		type filter hook input priority 0; policy drop;
+		ct state established,related accept
+		iif lo accept
+		meta l4proto { icmp, ipv6-icmp } accept
+		tcp dport 22 ip saddr $ADMIN_V4 accept
+		tcp dport { 80, 443 } ct state new meter relay_in4 { ip saddr limit rate over 30/second burst 60 packets } drop
+		tcp dport { 80, 443 } accept
+	}
+	chain forward { type filter hook forward priority 0; policy drop; }
+	chain output {
+		type filter hook output priority 0; policy accept;
+		oif lo accept
+		meta skuid "nitro-relay" jump relay_out
+	}
+	chain relay_out {
+		ip daddr @private4 reject
+		ip6 daddr @private6 reject
+		udp dport 53 ip daddr { 1.1.1.1, 1.0.0.1 } accept
+		tcp dport 53 ip daddr { 1.1.1.1, 1.0.0.1 } accept
+		udp dport 53 accept comment "the system resolver, if it is not on localhost: narrow this to its address"
+		tcp dport { 80, 443, 8080, 8443 } accept
+		ip protocol icmp icmp type echo-request limit rate 25/second burst 25 packets accept comment "ping for visitors (relay 1.1, ping.enabled); IPv4 only; private ranges were rejected above"
+		counter reject comment "anything else from the relay user is a bug or an attack: this counter should stay 0"
+	}
+}

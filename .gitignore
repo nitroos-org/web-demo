@@ -1,0 +1,10 @@
+*.log
+*.pack
+*.zst
+*.raw
+*.qcow2
+*.img
+*.state
+/out/
+/dist/
+/site/

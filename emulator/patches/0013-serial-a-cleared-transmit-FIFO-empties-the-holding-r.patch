@@ -1,0 +1,67 @@
+From c5070f479a31f6748ec0a8b640ef40fa8430da00 Mon Sep 17 00:00:00 2001
+From: Tomas Srnka <tomas.srnka@gmail.com>
+Date: Mon, 7 Dec 2026 04:46:18 +0000
+Subject: [PATCH 13/14] serial: a cleared transmit FIFO empties the holding
+ register; file output is sent at once
+
+Resetting the transmit FIFO (FCR bit 2) while bytes were queued left LSR.THRE at 0 for good: later bytes were queued
+without starting the transmitter. A cleared FIFO now sets THRE and raises the THRE interrupt, as on a 16550.
+Output to a file has no line: a byte written to THR now leaves at once and THR stays empty (as with QEMU's UART).
+With the timed transmitter the guest driver (NitroOS serial.sys) depended on THRE interrupts and lost the tail of a
+write, and from then on the port's output (COM1 test logs).
+---
+ bochs/iodev/serial.cc | 24 ++++++++++++++++++++++++
+ 1 file changed, 24 insertions(+)
+
+diff --git a/bochs/iodev/serial.cc b/bochs/iodev/serial.cc
+index 5ad7c5a..bc44659 100644
+--- a/bochs/iodev/serial.cc
++++ b/bochs/iodev/serial.cc
+@@ -57,6 +57,7 @@ typedef int SOCKET;
+ 
+ #define LOG_THIS theSerialDevice->
+ 
++
+ bx_serial_c *theSerialDevice = NULL;
+ 
+ #ifdef BX_SER_WIN32
+@@ -1046,6 +1047,22 @@ void bx_serial_c::write(Bit32u address, Bit32u value, unsigned io_len)
+       } else {
+         Bit8u bitmask = 0xff >> (3 - BX_SER_THIS s[port].line_cntl.wordlen_sel);
+         value &= bitmask;
++        // Output to a file has no line: the byte leaves at once and the holding register stays empty (as QEMU's
++        // UART does). The guest driver (NitroOS serial.sys) then writes a whole buffer in one go; with a timed
++        // transmitter it depends on THRE interrupts and lost the tail of a write (COM1 test logs).
++        if ((BX_SER_THIS s[port].io_mode == BX_SER_MODE_FILE) && !BX_SER_THIS s[port].modem_cntl.local_loopback &&
++            BX_SER_THIS s[port].line_status.tsr_empty) {
++          if (BX_SER_THIS s[port].output == NULL && !BX_SER_THIS s[port].file->isempty())
++            BX_SER_THIS s[port].output = fopen(BX_SER_THIS s[port].file->getptr(), "wb");
++          if (BX_SER_THIS s[port].output != NULL) {
++            fputc(value, BX_SER_THIS s[port].output);
++            fflush(BX_SER_THIS s[port].output);
++          }
++          BX_SER_THIS s[port].tx_fifo_end = 0;
++          BX_SER_THIS s[port].line_status.thr_empty = 1;
++          raise_interrupt(port, BX_SER_INT_TXHOLD);
++          break;
++        }
+         if (BX_SER_THIS s[port].line_status.thr_empty) {
+           if (BX_SER_THIS s[port].fifo_cntl.enable &&
+               !BX_SER_THIS s[port].modem_cntl.local_loopback) {
+@@ -1183,6 +1200,13 @@ void bx_serial_c::write(Bit32u address, Bit32u value, unsigned io_len)
+       if (new_b2) {
+         BX_SER_THIS s[port].tx_fifo_end = 0;
+       }
++      // a cleared transmit FIFO is an empty transmit holding register (16550: LSR.THRE = 1, THRE interrupt).
++      // Without this, a FIFO reset while bytes were queued left thr_empty = 0 for good: later bytes were queued
++      // without starting the transmitter, so all further output of the port stopped.
++      if (new_b0 && (new_b2 || BX_SER_THIS s[port].tx_fifo_end == 0) && !BX_SER_THIS s[port].line_status.thr_empty) {
++        BX_SER_THIS s[port].line_status.thr_empty = 1;
++        raise_interrupt(port, BX_SER_INT_TXHOLD);
++      }
+       BX_SER_THIS s[port].fifo_cntl.rxtrigger = (value & 0xc0) >> 6;
+       break;
+ 
+-- 
+2.53.0
+

@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Tomas Srnka <tomas.srnka@gmail.com>
+# bochsrc template of the demo machine (@CPUS@ CPU, @MEGS@ MB, i440fx, IDE disk, std VGA with VBE, UHCI + USB tablet)
+megs: @MEGS@
+cpu: count=@CPUS@, ips=@IPS@, model=@MODEL@, reset_on_triple_fault=1
+romimage: file=@BXSHARE@/BIOS-bochs-latest
+vgaromimage: file=@BXSHARE@/VGABIOS-lgpl/VGABIOS-lgpl-latest.bin
+pci: enabled=1, chipset=i440fx, slot1=pcivga@PCIEXTRA@
+@NETLINE@
+vga: extension=vbe, update_freq=@VGAHZ@, realtime=1
+ata0: enabled=1, ioaddr1=0x1f0, ioaddr2=0x3f0, irq=14
+ata0-master: type=disk, path="@DISK@", mode=@DISKMODE@, translation=lba
+ata1: enabled=0
+boot: disk
+floppy_bootsig_check: disabled=1
+clock: sync=@SYNC@, time0=utc, rtc_sync=1
+mouse: enabled=1, type=ps2
+usb_uhci: enabled=1, port1=tablet
+display_library: nogui
+log: @LOG@
+panic: action=report
+error: action=report
+info: action=report
+debug: action=ignore
+port_e9_hack: enabled=1
+com1: enabled=1, mode=file, dev=@COM1@

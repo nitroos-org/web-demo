@@ -1,0 +1,279 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Copyright (c) 2026 Tomas Srnka <tomas.srnka@gmail.com> -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0e1f">
+<title>Try NitroOS in your browser</title>
+<link rel="stylesheet" href="css/page.css">
+</head>
+<body class="s-landing">
+<a class="skip" href="#screen">Skip to the emulated screen</a>
+<div class="ambient" aria-hidden="true"></div>
+
+<header id="top">
+  <a class="brand" href="./" aria-label="NitroOS: start page">
+    <span class="word">NitroOS</span>
+  </a>
+  <nav class="toplinks" aria-label="Links">
+    <span id="dl-line"><a id="dl-link" href="#" class="tl">Download NitroOS</a></span>
+    <a class="tl" href="https://github.com/nitroos-org/reactos" target="_blank" rel="noopener noreferrer">GitHub</a>
+    <a class="tl" href="legal.html">Licences and source</a>
+  </nav>
+</header>
+
+<section id="nosupport" class="problem card" role="alert" hidden>
+  <h2 id="ns-title">This browser cannot run the demo</h2>
+  <p id="ns-text"></p>
+  <details id="ns-details" hidden><summary>Details</summary><pre id="ns-detail"></pre></details>
+  <p class="small">What the demo needs: a recent desktop <strong>Chrome, Edge or Firefox</strong> (Chrome and Edge 133 or newer, Firefox 134 or newer), about <strong>2 GB of free memory</strong> for the tab, and JavaScript. Safari and every browser on iPhone and iPad cannot run it yet.</p>
+</section>
+
+<section id="phone" class="problem card phone" hidden aria-labelledby="phone-h">
+  <h2 id="phone-h">NitroOS needs a computer</h2>
+  <p>This demo runs a whole PC inside your browser. It needs about <strong>2 GB of memory for one tab</strong> and a download of <span id="phone-size">a few hundred MB</span>. Most phones cannot give a tab that much, so on a phone the demo usually fails or the page restarts by itself.</p>
+  <p><strong>Please open this page on a desktop computer</strong> with Chrome, Edge or Firefox.</p>
+  <p class="row"><button id="phone-share" type="button" hidden>Send this link to myself</button> <button id="phone-copy" type="button">Copy the link</button></p>
+  <p class="small"><a href="#" id="phone-try">Try it on this phone anyway</a> (it may fail, and it downloads <span id="phone-size2">a few hundred MB</span> first).</p>
+  <p class="small" id="net-oneline-phone"></p>
+</section>
+
+<main id="landing" class="hero" aria-labelledby="land-h">
+  <div class="hero-text">
+    <p class="eyebrow">Open source &middot; Windows-compatible &middot; 64-bit</p>
+    <h1 id="land-h">A Windows-compatible <span class="nw">64-bit</span> system, running in this tab</h1>
+    <p class="lead">NitroOS is an open-source, Windows-compatible operating system. Press <strong>Start</strong> and its desktop appears in this page; you can click, type and open the programs listed below.</p>
+
+    <div id="intro" aria-labelledby="intro-h">
+      <h2 id="intro-h" class="vh">Start</h2>
+      <div class="row start-row">
+        <button id="btn-start" type="button" class="primary big" disabled>Start</button>
+        <label class="chip" id="full-wrap"><input type="checkbox" id="full-start"><span>Full screen</span></label>
+      </div>
+      <p class="small perf-line" id="perf-line">Runs inside your browser by emulation: expect the speed of a PC from the late 1990s, with <span class="perf-mem" id="perf-mem">512</span> MB of memory. Installed on a real machine NitroOS is many times faster.</p>
+      <p class="start-line" id="start-line" hidden>Start downloads NitroOS (you will see the progress) and opens it when it is ready.</p>
+      <p class="net-line" id="net-oneline">The PC inside can go online through your browser: its web requests (http and https) leave from your own computer, and the names it looks up go to Cloudflare's public DNS service. <a href="#" class="linkish" id="net-more" role="button">Details</a></p>
+      <p class="warn" id="lowmem-warn" hidden></p>
+      <p class="small" id="start-note" hidden><strong>Slower than a real PC:</strong> it is emulated inside your browser.</p>
+
+      <details class="opts" id="adv">
+        <summary>Options</summary>
+        <p class="small" id="adv-scale-h">Screen scale</p>
+        <div class="seg seg3" id="adv-scale" role="radiogroup" aria-labelledby="adv-scale-h">
+          <button type="button" role="radio" data-scale="1:1" aria-checked="true">1:1</button>
+          <button type="button" role="radio" data-scale="fit" aria-checked="false">Fit to window</button>
+          <button type="button" role="radio" data-scale="2x" aria-checked="false">2x</button>
+        </div>
+        <p class="small">1:1 shows each pixel of the PC as one pixel of this page, sharp. It is made smaller only when the window is too small. You can change it later under More.</p>
+        <p class="row small"><label class="check" id="keep-wrap"><input type="checkbox" id="keep"> Keep my session in this browser
+          <span class="small">(optional, stored on this device only, up to <span id="keep-max">300</span> MB; makes the next start slower)</span></label></p>
+        <p id="saved-line" class="small" hidden>A saved session exists (<span id="saved-info"></span>).
+          <button type="button" id="btn-del-saved" class="link">Delete it</button></p>
+      </details>
+    </div>
+
+    <p class="more-row"><a href="#" class="linkish" id="btn-about-land" role="button">What is this? Network, privacy, licences</a></p>
+  </div>
+
+  <figure class="poster device">
+    <div class="screenframe" id="poster-go" role="button" tabindex="0" aria-label="Start the demo" aria-disabled="true">
+      <span class="playmark" aria-hidden="true"></span>
+      <img id="poster" src="img/poster.jpg" width="1024" height="768" alt="The desktop of the emulated system" decoding="async" fetchpriority="high">
+    </div>
+    <figcaption>The desktop you get. Click it to start.</figcaption>
+  </figure>
+</main>
+
+<section id="try" class="try" aria-labelledby="try-h">
+  <h2 id="try-h">What you can try</h2>
+  <p class="small">Things to try (each starts in a few seconds on a normal computer; the first start of a program is the slowest):</p>
+  <ul id="try-list"></ul>
+</section>
+
+<section id="loading" class="lw lw-sr" aria-labelledby="load-h" hidden>
+  <!-- the start, part 2 (restore and first picture): the page controller's own progress; it is read by screen readers and tests, the card in #launch draws the same facts -->
+  <div class="lc card">
+    <h2 id="load-h" class="vh">Starting</h2>
+    <p id="load-text" role="status" aria-live="polite" class="l-main"></p>
+    <progress id="bar" max="100" value="0" aria-label="Start progress"></progress>
+    <ol id="stages" class="stages steps">
+      <li data-stage="download"><b>1</b> Downloading NitroOS <span class="stage-info"></span></li>
+      <li data-stage="restore"><b>2</b> Starting the emulated PC <span class="stage-info"></span></li>
+      <li data-stage="frame"><b>3</b> Showing the desktop <span class="stage-info"></span></li>
+    </ol>
+    <p id="slow-line" class="l-sub" hidden>Still starting. On a slower computer this can take a minute or more. The timer below shows that the page is alive.</p>
+    <p class="l-foot small">Elapsed: <span id="elapsed">0 s</span></p>
+  </div>
+</section>
+
+<div id="crash" class="lw crash" role="alertdialog" aria-modal="true" aria-labelledby="crash-h" aria-describedby="crash-t" hidden>
+  <!-- the PC stopped while it was running: this card sits over the dimmed screen (nothing moves); the raw message is behind Details -->
+  <div class="lc card crash-card">
+    <h2 id="crash-h">The PC stopped unexpectedly</h2>
+    <p id="crash-t">The emulated PC crashed or stopped answering, so what was open in it is lost. Press Restart to start it again. If it keeps happening, try another browser (Chrome, Edge or Firefox on a desktop computer).</p>
+    <details id="crash-d"><summary>Details</summary><pre id="crash-raw"></pre></details>
+    <p class="row"><button id="crash-keep" type="button" hidden>Keep going</button> <button id="crash-restart" type="button" class="primary">Restart</button></p>
+  </div>
+</div>
+
+<div id="launch" class="lw" hidden>
+  <!-- ONE card from the click on Start to the desktop: download, restore, first picture. Same size and place in every step; nothing is added or removed while it is up. -->
+  <div class="lc card">
+    <div class="ring spin" id="l-ring" aria-hidden="true">
+      <svg viewBox="0 0 120 120" width="120" height="120"><circle class="track" cx="60" cy="60" r="54"/><circle class="arc" id="ring-arc" cx="60" cy="60" r="54" pathLength="100"/></svg>
+    </div>
+    <p class="l-step" id="l-step" aria-hidden="true">Step 1 of 3</p>
+    <p class="l-head" id="l-head" aria-hidden="true">Getting the page ready</p>
+    <p class="l-line" id="l-line" aria-hidden="true">&nbsp;</p>
+    <div class="bar" id="l-barwrap" aria-hidden="true"><i id="l-bar"></i></div>
+    <p class="l-foot small"><span id="l-elapsed" aria-hidden="true">Elapsed: 0 s</span><button type="button" class="link" id="l-cancel">Cancel</button></p>
+    <div class="l-slotrow small" id="l-slotrow"><span id="l-slot"></span><button type="button" class="primary" id="l-retry" hidden>Try again</button><details id="l-det" hidden><summary>Details</summary><span id="l-raw"></span></details></div>
+    <p class="vh" id="launch-live" role="status" aria-live="polite"></p>
+  </div>
+</div>
+
+<section id="problem" class="problem card" role="alert" hidden>
+  <h2 id="pr-title">Something went wrong</h2>
+  <p id="pr-text"></p>
+  <details id="pr-details" hidden><summary>Details</summary><pre id="pr-detail"></pre></details>
+  <p class="row"><button id="pr-retry" type="button" class="primary">Try again</button> <button id="pr-reload" type="button">Reload the page</button></p>
+</section>
+
+<div id="app" hidden>
+  <div id="toolbar" role="toolbar" aria-label="Controls for the emulated PC">
+    <div class="grp g-main">
+      <button id="btn-full" type="button" class="ic ic-full" title="Show the screen full size">Full screen</button>
+      <span class="sep" role="separator" aria-hidden="true"></span>
+      <button id="btn-cad" type="button" class="ic ic-cad" title="Send Ctrl+Alt+Del to the system">Ctrl+Alt+Del</button>
+      <button id="btn-keys" type="button" class="ic ic-keys" aria-haspopup="true" aria-expanded="false" aria-controls="keys-menu" title="Keys the browser would eat: Windows key, Esc, Alt+Tab, Alt+F4 and more">Keys</button>
+      <button id="btn-osk" type="button" class="ic ic-osk" aria-pressed="false" title="On-screen keyboard">Keyboard</button>
+      <button id="btn-ime" type="button" class="ic ic-ime" title="Open the device's own keyboard">Type</button>
+      <span class="sep" role="separator" aria-hidden="true"></span>
+      <button id="btn-pause" type="button" class="ic ic-pause" aria-pressed="false" title="Pause the emulated PC">Pause</button>
+      <button id="btn-reset" type="button" class="ic ic-reset" title="Throw away all changes and start again">Restart</button>
+    </div>
+    <div class="tbmid"><p id="status" class="toast" role="status" aria-live="polite"></p><span id="kb-chip" class="kbchip" hidden title="The keyboard goes to the PC. Press Ctrl+Alt+Shift+Q to give it back to the page." aria-label="Keyboard: in the PC. Press Ctrl, Alt, Shift and Q together to release it."><i aria-hidden="true"></i><span class="txt">Keyboard: in the PC</span><span class="txt2"> &middot; Ctrl+Alt+Shift+Q releases</span></span><span id="dl-mini" hidden></span></div>
+    <div class="grp g-side">
+      <button id="btn-net" type="button" class="netpill" aria-haspopup="dialog" aria-expanded="false" aria-controls="net-pop" title="Network: route and state">
+        <i class="dot" aria-hidden="true"></i><span id="net-label">Network</span></button>
+      <button id="btn-more" type="button" class="ic ic-more" aria-haspopup="true" aria-expanded="false" aria-controls="more-menu" title="More controls">More</button>
+      <button id="btn-about" type="button" class="ic ic-about" title="About this demo, privacy, licences and links">About</button>
+    </div>
+    <div id="tb-prog" aria-hidden="true"><i></i></div>
+  </div>
+  <ul id="keys-menu" class="menu pop" role="menu" hidden></ul>
+  <div id="more-menu" class="menu pop" role="group" aria-label="More" hidden>
+    <button id="btn-capture" type="button" aria-pressed="false" title="Lock the mouse to the screen">Capture mouse</button>
+    <button id="btn-clip-in" type="button" title="Type text into the system">Send text</button>
+    <button id="btn-clip-out" type="button" title="Get the system's clipboard text">Get clipboard</button>
+    <button id="btn-sound" type="button" aria-pressed="false" title="Sound">Sound</button>
+    <button id="btn-scale" type="button" title="Fit to window or actual size">Scale: fit</button>
+    <button id="btn-shot" type="button" title="Save a picture of the screen">Screenshot</button>
+    <button id="btn-session" type="button" title="Keep or clear the session">Session</button>
+    <button id="btn-dlpause" type="button" hidden>Pause download</button>
+  </div>
+  <div id="net-pop" class="pop netpop" role="dialog" aria-label="Network" hidden>
+    <div class="np-head"><h2 class="pop-h">Network</h2>
+      <button id="np-switch" type="button" class="switch" role="switch" aria-checked="true" aria-label="Network on"><i></i></button></div>
+    <p class="np-status"><i class="dot" aria-hidden="true" id="np-dot"></i><strong id="np-state">Network</strong></p>
+    <p class="np-ping" id="np-ping" hidden></p>
+    <p class="net-sum" id="net-sum"></p>
+    <div class="seg" id="np-route" role="radiogroup" aria-label="Where the PC's traffic leaves from">
+      <button type="button" role="radio" aria-checked="false" data-route="relay">NitroOS relay</button>
+      <button type="button" role="radio" aria-checked="false" data-route="page">My browser</button>
+    </div>
+    <details class="np-more" id="np-more"><summary id="np-more-s">What the relay can see</summary><p id="np-detail" class="np-detail"></p></details>
+    <div id="net-line-slot" hidden></div>
+  </div>
+
+  <div id="stagewrap">
+    <div id="stage">
+      <div id="screen" tabindex="0" role="application" aria-label="Emulated NitroOS screen. Press Enter or click to type into it. Press Control, Alt, Shift and Q together to leave it."></div>
+      <div id="warmup" hidden role="status"><p><strong>Starting NitroOS...</strong><br>The desktop is already on the screen, but the PC is still waking up and ignores the keyboard and mouse for a moment. <span id="warm-time">0 s</span><span id="warm-more" hidden><br>Still waking up: this device is slower than most.</span></p></div>
+      <div id="paused" hidden><p id="paused-text">Paused</p><button type="button" id="btn-resume" class="primary">Continue</button></div>
+      <div id="rclick-ring" hidden></div>
+    </div>
+    <button id="btn-fs-exit" type="button" hidden>Leave full screen</button>
+    <p id="focus-hint" class="hint">Click the screen to type into it. To get the keyboard back for the page press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Q</kbd>.</p>
+    <p id="rotate-hint" class="hint" hidden>Turn your phone sideways for a bigger screen. Tap = click, press and hold = right-click, two fingers = scroll.</p>
+  </div>
+  <div id="osk" hidden aria-label="On-screen keyboard"></div>
+</div>
+<textarea id="ime" aria-label="Text for the emulated PC" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+
+<dialog id="dlg-about" class="about" aria-labelledby="about-h">
+  <div class="about-in">
+    <header class="about-head">
+      <h2 id="about-h">About this demo</h2>
+      <button type="button" class="x" id="about-close" aria-label="Close">&times;</button>
+    </header>
+    <section aria-labelledby="ab-1">
+      <h3 id="ab-1">What this is</h3>
+      <p id="notice" class="notice"><strong>This is a 64-bit PC emulated inside your browser, so NitroOS runs far slower here than on a real computer.</strong>
+        <span class="n-long">Everything runs on your own computer. The PC inside can go online through your browser: its web requests (http and https) are made by your browser and leave from your own computer, and the names it looks up are sent to Cloudflare's public DNS service. Secure (https) connections of the PC inside end in this page, which shows it a demo-only certificate; your browser then makes the real, verified https request. You can switch the network off below the screen.</span></p>
+      <ul class="facts">
+        <li><strong>Download:</strong> <span id="need-size">about 52 MB</span> before the desktop appears (the emulator, the saved PC and what the programs need); the rest of the system loads while you use it. It all stays in this browser: the next start downloads nothing.</li>
+        <li id="net-fact"><strong>Network:</strong> the PC inside can go online through your browser. Its web requests (http and https) are made by your browser and leave from your own computer; the names it looks up are sent to Cloudflare's public DNS service. You can switch the network off below the screen.</li>
+        <li><strong>Start:</strong> <span id="about-start">Start downloads NitroOS and opens it when it is ready.</span> You will see the progress.</li>
+        <li><strong>Needs:</strong> desktop Chrome, Edge or Firefox (recent), about 2 GB of free memory. Phones and tablets may not have enough memory.</li>
+        <li id="speed-fact"><strong>Speed:</strong> it runs inside your browser by emulation: expect the speed of a PC from the late 1990s, with <span class="perf-mem">512</span> MB of memory. Installed on a real machine NitroOS is many times faster.</li>
+        <li id="why-slow"><strong>Why is it slower than a real PC?</strong> A whole 64-bit PC is imitated by a program inside your browser, instruction by instruction. Expect a program to take several seconds to open, and some to take a minute.</li>
+      </ul>
+    </section>
+    <section aria-labelledby="ab-2">
+      <h3 id="ab-2">Keys and mouse</h3>
+      <p class="small">Click the screen to type into it; <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Q</kbd> gives the keyboard back to the page. The Keys button sends keys the browser would keep for itself (Ctrl+Alt+Del, the Windows key, Esc, Alt+Tab, Alt+F4). On a touch screen a tap is a click, press and hold is a right-click and two fingers scroll.</p>
+    </section>
+    <section aria-labelledby="ab-3">
+      <h3 id="ab-3">Links</h3>
+      <p class="row links">
+        <a id="about-dl" href="#" hidden>Download NitroOS (the real thing)</a>
+        <a href="https://github.com/nitroos-org/reactos" target="_blank" rel="noopener noreferrer">Source on GitHub</a>
+        <a href="legal.html">Licences and source</a>
+      </p>
+    </section>
+  </div>
+</dialog>
+
+<dialog id="dlg-in" aria-labelledby="dlg-in-h">
+  <form method="dialog">
+    <h2 id="dlg-in-h">Send text to the system</h2>
+    <p class="small">The text is typed into whatever window has the focus in the emulated PC, as if typed on a US keyboard. Plain ASCII only; other characters are skipped.</p>
+    <textarea id="in-text" rows="6" aria-label="Text to send"></textarea>
+    <p class="row"><button value="send" id="in-send" class="primary">Type it</button> <button value="cancel">Cancel</button></p>
+  </form>
+</dialog>
+<dialog id="dlg-out" aria-labelledby="dlg-out-h">
+  <form method="dialog">
+    <h2 id="dlg-out-h">Get the system's clipboard</h2>
+    <p id="out-note" class="small"></p>
+    <textarea id="out-text" rows="6" readonly aria-label="Clipboard text from the system"></textarea>
+    <p class="row"><button type="button" id="out-copy">Copy to my clipboard</button> <button value="close">Close</button></p>
+  </form>
+</dialog>
+<dialog id="dlg-session" aria-labelledby="dlg-s-h">
+  <form method="dialog">
+    <h2 id="dlg-s-h">Session</h2>
+    <p id="sess-info" class="small"></p>
+    <p class="row"><button type="button" id="sess-save">Save now</button> <button type="button" id="sess-del">Delete the saved session</button> <button value="close">Close</button></p>
+  </form>
+</dialog>
+
+<noscript><p class="problem card">This demo needs JavaScript.</p></noscript>
+<script src="js/coi.js"></script>
+<script src="js/texts.js"></script>
+<script src="js/landing.js"></script>
+<script src="js/clock.js"></script>
+<script src="js/keys.js"></script>
+<script src="js/persist.js"></script>
+<script src="js/osk.js"></script>
+<script src="js/touch.js"></script>
+<script src="js/nitrotls.js"></script>
+<script src="js/nitronet64.js"></script>
+<script src="js/ux.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

@@ -291,8 +291,8 @@
   }
 
   // ------------------------------------------------------------------ network indicator and details
-  const NETLABEL = { online: st => st.route === "relay" ? "Online: relay" : "Online: your browser", connecting: () => "Connecting...", fallback: () => "Your browser (fallback)", "relay-off": () => "Your browser (relay off)", "used-up": () => "Your browser (relay used up)", off: () => "Network off" };
-  const NETLONG = { online: st => st.route === "relay" ? "Online through the NitroOS relay" : "Online through your browser", connecting: () => "Connecting to the relay", fallback: () => "The relay does not answer: using your browser", "relay-off": () => "The relay is switched off: using your browser", "used-up": () => "The relay's daily amount is used up: using your browser", off: () => "Network off (cable unplugged)" };
+  const NETLABEL = { online: st => st.route === "relay" ? "Online: relay" : "Online: your browser", standby: () => "Online: relay (idle)", connecting: () => "Connecting...", fallback: () => "Your browser (fallback)", "relay-off": () => "Your browser (relay off)", "used-up": () => "Your browser (relay used up)", off: () => "Network off" };
+  const NETLONG = { online: st => st.route === "relay" ? "Online through the NitroOS relay" : "Online through your browser", standby: () => "Online through the NitroOS relay (idle: it connects again when the PC inside sends something)", connecting: () => "Connecting to the relay", fallback: () => "The relay does not answer: using your browser", "relay-off": () => "The relay is switched off: using your browser", "used-up": () => "The relay's daily amount is used up: using your browser", off: () => "Network off (cable unplugged)" };
   // one or two plain sentences out of the network script's own full text (the rest stays behind the disclosure, unchanged)
   function gist(d, fallback) {
     const parts = (d || "").split(/(?<=[.!?])\s+(?=[A-Z])/).filter(Boolean); if (parts.length && /^Network:/.test(parts[0])) parts.shift();
@@ -300,7 +300,7 @@
   }
   function refreshNet() {
     const st = N.net && N.net.status ? N.net.status() : null, b = $("btn-net"); if (!st) return;
-    const dot = st.state === "relay-off" || st.state === "used-up" ? "fallback" : st.state, state = NETLABEL[st.state] ? st.state : "online";
+    const dot = st.state === "relay-off" || st.state === "used-up" ? "fallback" : st.state === "standby" ? "online" : st.state, state = NETLABEL[st.state] ? st.state : "online";
     b.dataset.state = dot; const label = NETLABEL[state](st); $("net-label").textContent = label; b.title = "Network: " + label;
     b.setAttribute("aria-label", "Network: " + label + ". Open the details.");
     const row = document.querySelector(".np-status"); row.dataset.state = dot; $("np-state").textContent = NETLONG[state](st);

@@ -8,6 +8,7 @@
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0b0e1f">
 <title>Try NitroOS in your browser</title>
+<link rel="icon" href="img/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="css/page.css">
 </head>
 <body class="s-landing">
@@ -16,7 +17,8 @@
 
 <header id="top">
   <a class="brand" href="./" aria-label="NitroOS: start page">
-    <span class="word">NitroOS</span>
+    <img class="mark" src="img/nitroos-mark.svg" width="36" height="36" alt="">
+    <img class="word" src="img/nitroos-wordmark.svg" width="112" height="23" alt="NitroOS">
   </a>
   <nav class="toplinks" aria-label="Links">
     <span id="dl-line"><a id="dl-link" href="#" class="tl">Download NitroOS</a></span>
@@ -35,7 +37,12 @@
 <section id="phone" class="problem card phone" hidden aria-labelledby="phone-h">
   <h2 id="phone-h">NitroOS needs a computer</h2>
   <p>This demo runs a whole PC inside your browser. It needs about <strong>2 GB of memory for one tab</strong> and a download of <span id="phone-size">a few hundred MB</span>. Most phones cannot give a tab that much, so on a phone the demo usually fails or the page restarts by itself.</p>
-  <p><strong>Please open this page on a desktop computer</strong> with Chrome, Edge or Firefox.</p>
+  <p><strong>Please open this page on a desktop computer</strong> with Chrome, Edge or Firefox. This is what you will see there:</p>
+  <ul class="shots">
+    <li><figure><img src="img/shot-desktop.jpg" width="1024" height="768" alt="The NitroOS desktop" loading="lazy" decoding="async"><figcaption>The desktop</figcaption></figure></li>
+    <li><figure><img src="img/shot-start.jpg" width="1024" height="768" alt="The Start menu open" loading="lazy" decoding="async"><figcaption>The Start menu</figcaption></figure></li>
+    <li><figure><img src="img/shot-windows.jpg" width="1024" height="768" alt="My Computer and Notepad side by side" loading="lazy" decoding="async"><figcaption>Programs side by side</figcaption></figure></li>
+  </ul>
   <p class="row"><button id="phone-share" type="button" hidden>Send this link to myself</button> <button id="phone-copy" type="button">Copy the link</button></p>
   <p class="small"><a href="#" id="phone-try">Try it on this phone anyway</a> (it may fail, and it downloads <span id="phone-size2">a few hundred MB</span> first).</p>
   <p class="small" id="net-oneline-phone"></p>
@@ -81,9 +88,9 @@
   <figure class="poster device">
     <div class="screenframe" id="poster-go" role="button" tabindex="0" aria-label="Start the demo" aria-disabled="true">
       <span class="playmark" aria-hidden="true"></span>
-      <img id="poster" src="img/poster.jpg" width="1024" height="768" alt="The desktop of the emulated system" decoding="async" fetchpriority="high">
+      <img id="poster" src="img/poster.jpg" width="1024" height="768" alt="The NitroOS desktop with its icons on the left, the taskbar below and the orange and blue stripe wallpaper" decoding="async" fetchpriority="high">
     </div>
-    <figcaption>The desktop you get. Click it to start.</figcaption>
+    <figcaption>A real screenshot of the NitroOS desktop you get. Click it to start.</figcaption>
   </figure>
 </main>
 
@@ -124,6 +131,7 @@
   <div class="lc card">
     <div class="ring spin" id="l-ring" aria-hidden="true">
       <svg viewBox="0 0 120 120" width="120" height="120"><circle class="track" cx="60" cy="60" r="54"/><circle class="arc" id="ring-arc" cx="60" cy="60" r="54" pathLength="100"/></svg>
+      <img src="img/nitroos-mark.svg" width="64" height="64" alt="">
     </div>
     <p class="l-step" id="l-step" aria-hidden="true">Step 1 of 3</p>
     <p class="l-head" id="l-head" aria-hidden="true">Getting the page ready</p>

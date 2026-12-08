@@ -4,7 +4,7 @@
 version = 1
 
 [[annotations]]
-path = ["web/config/*.json", "web/data/*.json", "relay/config.example.json", ".gitignore", "NOTICE"]
+path = ["web/config/*.json", "web/data/*.json", "relay/config.example.json", ".gitignore", "NOTICE", "web/img/**", "docs/pictures/**"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Tomas Srnka <tomas.srnka@gmail.com>"
 SPDX-License-Identifier = "MIT"

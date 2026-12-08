@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" shape-rendering="geometricPrecision">
+  <!-- NitroOS mark fitted to the 32 px grid (flat colours, whole-pixel stems) -->
+  <path d="M7.0 0 H25.0 A7.0 7.0 0 0 1 32 7.0 V25.0 A7.0 7.0 0 0 1 25.0 32 H7.0 A7.0 7.0 0 0 1 0 25.0 V7.0 A7.0 7.0 0 0 1 7.0 0 Z" fill="#151a33"/>
+  <polygon points="7,4 12,4 12,28 7,28" fill="#00c2ff"/>
+  <polygon points="20,4 25,4 25,28 20,28" fill="#7b5cff"/>
+  <clipPath id="d"><polygon points="7,4 13,4 25,28 19,28"/></clipPath>
+  <polygon points="7,4 13,4 25,28 19,28" fill="#ff7a18"/>
+  <polygon points="11,4 13,4 25,28 23,28" fill="#ffd23f" clip-path="url(#d)"/>
+</svg>

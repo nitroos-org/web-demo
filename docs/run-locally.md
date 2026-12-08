@@ -82,7 +82,7 @@ python3 -I tools/assemble.py --engine OUT --state state.pack --pack-json pack.js
 This copies the page and the network stack, gzips the two `.wasm` files, compresses the state with zstd (needs the `zstd` program), copies the
 firmware, writes `config/site.json` (from `web/config/site.example.json`, with sizes and checksums filled in and your authority inserted) and `state/manifest.json`.
 Edit `web/config/site.example.json` first if your guest has another screen size or another desktop (see below), and `web/data/licences.example.json`
-to describe what you really serve. Optionally put a picture of the desktop at `SITE/img/poster.jpg`; without it the page simply has no picture.
+to describe what you really serve. The page shows `img/poster.jpg` (a picture of the NitroOS desktop, from `web/img/`); replace it with a picture of your own guest's desktop.
 *Checked: with real wasm builds, a synthetic state and a synthetic disk; the state's zstd file decodes with the page's decoder (fzstd) to the original bytes.*
 
 Settings in the config you may need to change: `emulator.screen` (guest resolution), `emulator.page_warmup.probe` (where the page clicks the Start

@@ -15,8 +15,9 @@
   page (see [architecture.md](architecture.md)); this repository holds none, and `tools/make-demo-ca.sh` makes a fresh one.
 * **Tokens, passwords, host names or addresses of any deployment.** Examples use `relay.example.org`, and `demo.nitroos.org` /
   `relay.nitroos.org` as the names of the public demo.
-* **Third-party programs offered inside the demo** (and their installers, icons, screenshots or lists), pictures of the demo desktop, and the
-  NitroOS logo files. The page works without them: the logo is plain text, and an optional `img/poster.jpg` can be added by whoever deploys it.
+* **Third-party programs offered inside the demo** (and their installers, icons, screenshots or lists). The pictures of the demo desktop that
+  are included (`web/img/`, `docs/pictures/`) were taken or cropped so that no such offer is shown. The 7-Zip file manager shortcut that
+  ships in the image is visible on two of them.
 * **The tooling that assembled the live site**, which depends on the demo image and its hosting, and measurement and test harnesses.
 * **The system image's own build** (that is the NitroOS source tree, <https://github.com/nitroos-org/reactos>).
 * **Server configuration of any real deployment** beyond the examples in `relay/` (a unit file, a Caddyfile, an nftables sketch, a journald setting).

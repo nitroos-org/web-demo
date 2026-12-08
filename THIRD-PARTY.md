@@ -13,6 +13,7 @@ Licence texts are in `LICENSES/third-party/` (and `LICENSES/LGPL-2.1-or-later.tx
 | wisp-js | 0.5.4 | LGPL-3.0-or-later | <https://github.com/MercuryWorkshop/wisp-js>, tag `v0.5.4`, commit `7986bf037584675a5f0151aa627b4d2d5390c8f7` | `relay/vendor/wisp-js/` (`src/`, `LICENSE`, `README.md`, `package.json`, `package-lock.json`, `CHANGELOG.md`), unmodified, used as a library by `relay/nitro-relay.mjs` |
 | ws (WebSocket library) | 8.23.1 | MIT | npm, integrity `sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==` (as pinned by wisp-js's `package-lock.json`) | `relay/vendor/node_modules/ws/`, unmodified (without the optional native add-on `bufferutil`) |
 | ipaddr.js | 2.5.0 | MIT | npm, integrity `sha512-aq+t5NAc+cS6rZQQVWC2x98CPqGtKKTMDd4Gaodv0wShnItdKg/51djkGJ1hqH+Oy0ivDftCbSLCQob8zso01w==` (as pinned by wisp-js's `package-lock.json`) | `relay/vendor/node_modules/ipaddr.js/`, unmodified |
+| Inter Display SemiBold (glyph outlines only, no font file) | not recorded | SIL OFL 1.1 | <https://github.com/rsms/inter> | `web/img/nitroos-wordmark.svg`: the letters of the wordmark are outlines of this face. The art is ours (`REUSE.toml`) |
 
 Details of the vendored relay libraries: `relay/vendor/SOURCES.txt`. wisp-js is LGPL: whoever runs the relay may replace `relay/vendor/wisp-js`
 with another version. The relay's own code does not change it.

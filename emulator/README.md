@@ -29,6 +29,8 @@ in this directory are ours (see `../LICENSE`). Apply the series with `git am` (t
 | 0016 | apply the configured screen refresh rate again after a restore |
 | 0017 | refresh the screen soon after a pointer event from the page |
 | 0018 | direct CPU access to the linear frame buffer (VBE); the changed tiles come from comparing the screen with a shadow copy |
+| 0019 | compare the frame buffer with its shadow copy 8 bytes at a time and copy only the parts that changed |
+| 0020 | 32-bit VBE screen update: write only the pixels that changed, and post no new frame when no pixel changed |
 
 Files:
 

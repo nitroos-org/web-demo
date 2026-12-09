@@ -1,0 +1,63 @@
+From 7ff0e410151e7e210e02e516e9312a42d5d9796c Mon Sep 17 00:00:00 2001
+From: Tomas Srnka <tomas.srnka@gmail.com>
+Date: Wed, 9 Dec 2026 06:09:03 +0000
+Subject: [PATCH 20/20] vga: 32-bit VBE update writes only changed pixels, no
+ frame without a change
+
+For a 32-bit host display with the standard masks the update loop now
+moves each guest pixel with one 32-bit load and store instead of byte
+loops and MAKE_COLOUR, writes only pixels that differ, and reports a
+tile to the display only when one of its pixels changed. A tile that
+was marked for another reason with the same pixels no longer makes a
+new frame. Other formats use the old loop.
+---
+ bochs/iodev/display/vga.cc | 33 +++++++++++++++++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/bochs/iodev/display/vga.cc b/bochs/iodev/display/vga.cc
+index 96c2ca499..259b04814 100644
+--- a/bochs/iodev/display/vga.cc
++++ b/bochs/iodev/display/vga.cc
+@@ -621,6 +621,39 @@ void bx_vga_c::update(void)
+               }
+               break;
+             case 32:
++              if ((info.bpp == 32) && info.is_little_endian && (info.red_shift == 24) && (info.green_shift == 16) &&
++                  (info.blue_shift == 8) && (info.red_mask == 0xff0000) && (info.green_mask == 0x00ff00) && (info.blue_mask == 0x0000ff)) {
++                // The host pixel is the guest pixel without its fourth byte (what MAKE_COLOUR gives for these masks). Write only
++                // the pixels that differ, and report a tile to the display only if one of its pixels changed: a tile marked
++                // for another reason (a register write, a palette write) with the same pixels does not make a new frame.
++                for (yc=0, yti = 0; yc<iHeight; yc+=Y_TILESIZE, yti++) {
++                  for (xc=0, xti = 0; xc<iWidth; xc+=X_TILESIZE, xti++) {
++                    if (GET_TILE_UPDATED (xti, yti)) {
++                      vid_ptr = disp_ptr + (yc * pitch + (xc<<2));
++                      tile_ptr = bx_gui->graphics_tile_get(xc, yc, &w, &h);
++                      bool changed = false;
++                      for (r=0; r<h; r++) {
++                        for (c=0; c<w; c++) {
++                          Bit32u px, old_px;
++                          memcpy(&px, vid_ptr + (c<<2), 4);
++                          px &= 0x00ffffff;
++                          memcpy(&old_px, tile_ptr + (c<<2), 4);
++                          if (px != old_px) {
++                            memcpy(tile_ptr + (c<<2), &px, 4);
++                            changed = true;
++                          }
++                        }
++                        vid_ptr  += pitch;
++                        tile_ptr += info.pitch;
++                      }
++                      if (changed)
++                        bx_gui->graphics_tile_update_in_place(xc, yc, w, h);
++                      SET_TILE_UPDATED(BX_VGA_THIS, xti, yti, 0);
++                    }
++                  }
++                }
++                break;
++              }
+               for (yc=0, yti = 0; yc<iHeight; yc+=Y_TILESIZE, yti++) {
+                 for (xc=0, xti = 0; xc<iWidth; xc+=X_TILESIZE, xti++) {
+                   if (GET_TILE_UPDATED (xti, yti)) {
+-- 
+2.47.3
+

@@ -18,9 +18,11 @@ Both paths go through memory that the page and the emulator's worker share (the 
 3. The adapter's `frame()` runs on every `requestAnimationFrame`. If the counter changed it converts the pixels (BGRX to RGBA) and
    draws them on a `<canvas>` with `putImageData`. If the width or height changed it resizes the canvas and tells the page
    (`screen-size`).
-4. Two patches reduce the work and the delay: `0015` makes a whole linear-frame-buffer access (VBE) one write instead of one write per
-   byte, and `0017` asks for one extra screen refresh 4 ms of emulated time after a pointer event from the page (at most every 8 ms),
-   so that the pointer does not wait for the refresh timer.
+4. Three patches reduce the work and the delay: `0015` makes a whole linear-frame-buffer access (VBE) one write instead of one write per
+   byte, `0017` asks for one extra screen refresh 4 ms of emulated time after a pointer event from the page (at most every 8 ms),
+   so that the pointer does not wait for the refresh timer, and `0018` lets the emulated CPU read and write the linear frame buffer
+   of a VBE mode directly (no VGA memory handler per access). At each screen refresh the VGA card finds the changed tiles by comparing
+   the visible screen with a shadow copy, and the TLB is flushed when the frame buffer moves or the direct access is switched on or off.
 5. Pause stops the animation loop and the emulator's slice loop (patch `0011`: `Module.nitroPaused`; the paused time is not guest time).
 
 ## Input

@@ -35,7 +35,7 @@ program but a different `bochs.wasm` hash. `bochs.js` was identical in every bui
 
 ### What was checked when this repository was prepared
 
-On Debian/Ubuntu with emsdk as above, the 17 patches apply cleanly to a fresh checkout of `REL_3_1_FINAL`, both variants build without
+On Debian/Ubuntu with emsdk as above, the 18 patches apply cleanly to a fresh checkout of `REL_3_1_FINAL`, both variants build without
 errors (about a minute each with 8 jobs), `bochs.js` has sha256 `78e976178b1942e4325d3f4a9581694edc8f558f93c86784f2184387d30ac69e`, and
 `bochs.wasm` is about 2.0 MB (about 0.6 MB gzipped).
 

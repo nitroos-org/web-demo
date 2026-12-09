@@ -19,5 +19,7 @@
   are included (`web/img/`, `docs/pictures/`) were taken or cropped so that no such offer is shown. The 7-Zip file manager shortcut that
   ships in the image is visible on two of them.
 * **The tooling that assembled the live site**, which depends on the demo image and its hosting, and measurement and test harnesses.
-* **The system image's own build** (that is the NitroOS source tree, <https://github.com/nitroos-org/reactos>).
+* **The system image's own build** (that is the NitroOS source tree, <https://github.com/nitroos-org/reactos>). The live demo's image
+  is an amd64 install of a build of that tree configured with `-DNITRO_VERSION=2026.12-2-preview`, which sets the version label on the desktop.
+  This is a build option, not a source change.
 * **Server configuration of any real deployment** beyond the examples in `relay/` (a unit file, a Caddyfile, an nftables sketch, a journald setting).

@@ -13,7 +13,7 @@ it without installing anything. The system image itself is not part of this repo
 
 | directory | what | licence |
 |---|---|---|
-| `emulator/` | our changes to [Bochs](https://bochs.sourceforge.io) 3.1 as a series of 17 patches against the upstream release `REL_3_1_FINAL`, scripts that build it for WebAssembly (and natively, to save a machine state), and helpers for the saved state and the disk | patches: LGPL-2.1-or-later (the licence of Bochs); scripts: see below |
+| `emulator/` | our changes to [Bochs](https://bochs.sourceforge.io) 3.1 as a series of 18 patches against the upstream release `REL_3_1_FINAL`, scripts that build it for WebAssembly (and natively, to save a machine state), and helpers for the saved state and the disk | patches: LGPL-2.1-or-later (the licence of Bochs); scripts: see below |
 | `web/` | the page: HTML, CSS, JavaScript (page controller, adapter around the emulator worker, keyboard, touch, on-screen keyboard, clock, session storage) | see below |
 | `net/` | the in-page network stack (`nitronet64.js`: Ethernet, ARP, DHCP, DNS, TCP, a Wisp client) and the in-page TLS 1.2 server (`nitrotls.js`) | see below |
 | `relay/` | the relay server (`nitro-relay.mjs`, Node.js), with deployment examples (systemd unit, Caddy, nftables) and a self-test | see below |

@@ -28,6 +28,7 @@ in this directory are ours (see `../LICENSE`). Apply the series with `git am` (t
 | 0015 | write a whole linear frame buffer access at once |
 | 0016 | apply the configured screen refresh rate again after a restore |
 | 0017 | refresh the screen soon after a pointer event from the page |
+| 0018 | direct CPU access to the linear frame buffer (VBE); the changed tiles come from comparing the screen with a shadow copy |
 
 Files:
 

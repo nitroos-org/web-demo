@@ -26,6 +26,12 @@ Both paths go through memory that the page and the emulator's worker share (the 
    `0019` makes that compare 8 bytes at a time (the C library's `memcmp` compares byte by byte in WebAssembly) and copies only the
    parts that changed. `0020` handles the common 32-bit case: it copies whole pixels into the shared buffer, writes only those that
    differ, and raises the counter only if a pixel changed. So a refresh that redraws a tile with the same pixels posts no new frame.
+   `0021` stops the page from copying a frame while an update is being written into it (such a copy held part of the update: a
+   torn picture, followed by a frame with no change). Header words 12 and 13 (the pixels now start at offset 56) are a turn flag
+   for each side: the adapter sets word 12 while it copies the frame, the screen update sets word 13 while it writes. Each side sets
+   its own word and then reads the other's, with sequentially consistent atomics. The page waits at most 2 ms for an update to
+   finish, else it tries again at the next animation frame; an update that gives way is retried 1 emulated ms later. The adapter
+   uses the words only if the pixel offset says the engine has them, so an older engine works as before.
 5. Pause stops the animation loop and the emulator's slice loop (patch `0011`: `Module.nitroPaused`; the paused time is not guest time).
 
 ## Input

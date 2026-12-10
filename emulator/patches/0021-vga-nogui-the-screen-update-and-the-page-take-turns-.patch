@@ -1,0 +1,101 @@
+From 65f4e5071cbaff9a7ad3e7706f20255952c0e499 Mon Sep 17 00:00:00 2001
+From: Tomas Srnka <tomas.srnka@gmail.com>
+Date: Wed, 9 Dec 2026 15:11:52 +0000
+Subject: [PATCH] vga, nogui: the screen update and the page take turns on the
+ frame
+
+The page copies the shared frame when the frame counter changes, while
+the emulator may be writing the next update into it, so a copy could
+hold part of an update (a torn frame, and then a frame with no change).
+Two header words now let the two sides take turns: the page marks the
+frame busy while it copies it, and the screen update marks it while it
+writes. Each side sets its own word and then reads the other one, with
+sequentially consistent atomics, so they never overlap. An update that
+gives way is retried 1 emulated ms later from handle_events(). A page
+that does not use the words works as before.
+---
+ bochs/gui/nogui.cc         | 26 ++++++++++++++++++++++++++
+ bochs/iodev/display/vga.cc | 13 +++++++++++++
+ 2 files changed, 39 insertions(+)
+
+diff --git a/bochs/gui/nogui.cc b/bochs/gui/nogui.cc
+index cb7b8a1f3..4ebe61cde 100644
+--- a/bochs/gui/nogui.cc
++++ b/bochs/gui/nogui.cc
+@@ -99,6 +99,11 @@ struct nitro_fb_hdr {
+   volatile Bit32u magic, width, height, pitch, counter, textmode, bpp, pixels_off;
+   volatile Bit64u icount;   // instructions retired by CPU 0 (updated every handle_events)
+   volatile Bit64u ticks;    // emulated system ticks
++  // Turn-taking on the shared frame (32-bit words 12 and 13 of the header): the page sets page_busy while it copies the frame, the
++  // screen update sets emu_writing while it writes the frame. Each side sets its own word first and then reads the other one
++  // (sequentially consistent), so the two never run at the same time. The page skips a turn (it copies on its next animation frame),
++  // the update is retried 1 emulated ms later.
++  volatile Bit32u page_busy, emu_writing;
+ };
+ #define NITRO_MAXW 1280
+ #define NITRO_MAXH 1024
+@@ -118,6 +123,23 @@ static unsigned nitro_cmd_len = 0;
+ #endif
+ 
+ NITRO_EXPORT void *nitro_fb_header(void) { return (void *) nitro_hdr; }
++static bool nitro_fb_retry = false;
++// called by bx_vga_c::update() before it writes the frame (false: the page is copying it, leave the update for 1 ms later)
++extern "C" bool nitro_fb_begin(void)
++{
++  if (nitro_hdr == NULL) return true;
++  __atomic_store_n(&nitro_hdr->emu_writing, 1, __ATOMIC_SEQ_CST);
++  if (__atomic_load_n(&nitro_hdr->page_busy, __ATOMIC_SEQ_CST) != 0) {
++    __atomic_store_n(&nitro_hdr->emu_writing, 0, __ATOMIC_SEQ_CST);
++    nitro_fb_retry = true;
++    return false;
++  }
++  return true;
++}
++extern "C" void nitro_fb_end(void)
++{
++  if (nitro_hdr != NULL) __atomic_store_n(&nitro_hdr->emu_writing, 0, __ATOMIC_SEQ_CST);
++}
+ NITRO_EXPORT void *nitro_input_queue(void) { return (void *) &nitro_q; }
+ NITRO_EXPORT int nitro_bxkey(const char *name)
+ {
+@@ -358,6 +380,10 @@ void bx_nogui_gui_c::specific_init(int argc, char **argv, unsigned headerbar_y)
+ 
+ void bx_nogui_gui_c::handle_events(void)
+ {
++  if (nitro_fb_retry) {   // a screen update gave way to the page's copy: do it now
++    nitro_fb_retry = false;
++    DEV_vga_refresh(0);
++  }
+ #if BX_SHOW_IPS
+   if (ips_update) {
+     BX_INFO(("%s", ips_text));
+diff --git a/bochs/iodev/display/vga.cc b/bochs/iodev/display/vga.cc
+index 259b04814..bad567151 100644
+--- a/bochs/iodev/display/vga.cc
++++ b/bochs/iodev/display/vga.cc
+@@ -366,9 +366,22 @@ void bx_vga_c::write(Bit32u address, Bit32u value, unsigned io_len, bool no_log)
+   }
+ }
+ 
++// NitroOS: the nogui display of the browser build shares the frame with the page; these take turns with the page's copy (gui/nogui.cc).
++// Weak, so that a build without them updates as before.
++extern "C" bool nitro_fb_begin(void) __attribute__((weak));
++extern "C" void nitro_fb_end(void) __attribute__((weak));
++struct nitro_fb_turn {
++  bool ok;
++  nitro_fb_turn() : ok(nitro_fb_begin == NULL || nitro_fb_begin()) {}
++  ~nitro_fb_turn() { if (ok && nitro_fb_end != NULL) nitro_fb_end(); }
++};
++
+ void bx_vga_c::update(void)
+ {
+   unsigned iHeight, iWidth;
++  nitro_fb_turn turn;
++  if (!turn.ok)
++    return;   // the page is copying the frame; the tiles stay marked and nogui retries in 1 ms
+ 
+   if (BX_VGA_THIS vbe.enabled) {
+     if (BX_VGA_THIS vbe.bpp != VBE_DISPI_BPP_4)
+-- 
+2.47.3
+

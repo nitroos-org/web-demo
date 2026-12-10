@@ -136,14 +136,19 @@
       else { if (pend.length >= 65536) return false; pend.push([t, a, b, c]); }
       drain(); return true;
     }
+    // The emulator writes the next screen update into the shared frame while the page may copy it. Take turns: mark the frame busy
+    // (word 12), then check that no update is being written (word 13); otherwise wait for it (at most 2 ms,
+    // an update takes well under that) and give way to the next animation frame only after that.
+    let tc = 0;   // the counter of the frame being copied, read once the page has its turn
+    function takeTurn(h) { const t0 = performance.now(); for (;;) { Atomics.store(h, 12, 1); if (Atomics.load(h, 13) === 0) { tc = h[4]; return true; } Atomics.store(h, 12, 0); if (performance.now() - t0 > 2) return false; } }
     function frame() {
       raf = 0; if (stopped) return;
-      const h = u32(hdr, 8), w = h[1], ht = h[2], counter = h[4], off = h[7];
-      if (w >= 8 && ht >= 8 && counter !== last) {
+      const h = u32(hdr, 14), w = h[1], ht = h[2], counter = h[4], off = h[7], turn = off >= 56;   // turn: the engine has the turn-taking words (header words 12, 13)
+      if (w >= 8 && ht >= 8 && counter !== last && (!turn || takeTurn(h))) {
         if (canvas.width !== w || canvas.height !== ht) { canvas.width = w; canvas.height = ht; img = ctx.createImageData(w, ht); A.screenSize = { w, h: ht }; emit('screen-size', A.screenSize); }
         const src = new Uint32Array(buf, hdr + off, w * ht), dst = new Uint32Array(img.data.buffer);
         for (let i = 0; i < src.length; i++) { const p = src[i]; dst[i] = 0xff000000 | ((p & 0xff) << 16) | (p & 0xff00) | ((p >>> 16) & 0xff); }
-        ctx.putImageData(img, 0, 0); last = counter;
+        if (turn) Atomics.store(h, 12, 0); ctx.putImageData(img, 0, 0); last = turn ? tc : counter;
       }
       if (!paused) raf = requestAnimationFrame(frame);
     }
@@ -416,7 +421,7 @@
     if (b && !dl && !PF.go) b.textContent = complete || !PF.metered ? 'Start' : `Start (downloads ${fmtMB(tot - have)} MB)`;
     if (intro && !barStart) { barStart = makeBar(); barStart.w.hidden = true;
       const info = el('p', 'font-size:12px;opacity:.85;margin:4px 0'); info.id = 'dl-info'; barStart.info = info;
-      const now = el('a', 'font-size:12px', 'Start now (programs you open before the download ends may be slow)'); now.href = '#'; now.id = 'dl-now'; now.hidden = true;
+      const now = el('a', 'font-size:12px', 'Skip pre-load'); now.href = '#'; now.id = 'dl-now'; now.hidden = true;
       now.onclick = ev => { ev.preventDefault(); now.hidden = true; goStart(); }; barStart.now = now;
       const box = el('div', 'margin:8px 0'); box.id = 'dl-box'; barStart.w.id = 'dl-bar'; barStart.t.id = 'dl-text'; box.append(info, barStart.w, now); intro.appendChild(box); }
     if (barStart) {

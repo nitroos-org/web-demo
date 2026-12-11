@@ -33,6 +33,12 @@ Both paths go through memory that the page and the emulator's worker share (the 
    finish, else it tries again at the next animation frame; an update that gives way is retried 1 emulated ms later. The adapter
    uses the words only if the pixel offset says the engine has them, so an older engine works as before.
 5. Pause stops the animation loop and the emulator's slice loop (patch `0011`: `Module.nitroPaused`; the paused time is not guest time).
+6. Screen size. The frame buffer of patch `0001` takes up to 1280x1024. Patch `0022` reports that size (32 bits per pixel) as the
+   display limit, so the guest's Bochs display driver lists 640x480 up to 1280x1024 (the base class reported 1024x768). The
+   guest reads the limit when its driver starts, so the saved state must be made by a native build with this patch. The page
+   still restores the 1024x768 state; a visitor who picks another size on the first screen (Options, `web/js/res.js`, from the
+   config's `resolutions` list) gets it after the desktop shows: the page drives the guest's own Display Properties with keys and
+   one click while an overlay holds the visitor's input, and checks the new size on the canvas.
 
 ## Input
 

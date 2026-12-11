@@ -10,6 +10,7 @@
 <title>Try NitroOS in your browser</title>
 <link rel="icon" href="img/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="css/page.css">
+<link rel="stylesheet" href="css/res.css">
 </head>
 <body class="s-landing">
 <a class="skip" href="#screen">Skip to the emulated screen</a>
@@ -75,6 +76,11 @@
           <button type="button" role="radio" data-scale="2x" aria-checked="false">2x</button>
         </div>
         <p class="small">1:1 shows each pixel of the PC as one pixel of this page, sharp. It is made smaller only when the window is too small. You can change it later under More.</p>
+        <div id="adv-res-wrap" hidden>
+          <p class="small" id="adv-res-h">Screen size</p>
+          <div class="seg seg-res" id="adv-res" role="radiogroup" aria-labelledby="adv-res-h"></div>
+          <p class="small">The PC starts at 1024 x 768. Another size is set once the desktop shows, by the PC itself (its Display window opens and closes; about half a minute). On a smaller size, icons that no longer fit get a scroll bar.</p>
+        </div>
         <p class="row small"><label class="check" id="keep-wrap"><input type="checkbox" id="keep"> Keep my session in this browser
           <span class="small">(optional, stored on this device only, up to <span id="keep-max">300</span> MB; makes the next start slower)</span></label></p>
         <p id="saved-line" class="small" hidden>A saved session exists (<span id="saved-info"></span>).
@@ -284,5 +290,6 @@
 <script src="js/nitronet64.js"></script>
 <script src="js/ux.js"></script>
 <script src="js/app.js"></script>
+<script src="js/res.js"></script>
 </body>
 </html>

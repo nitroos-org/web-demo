@@ -138,5 +138,41 @@
  },
  "landing": {
   "download_mb": 0
+ },
+ "resolutions": {
+  "note": "screen sizes the page offers (Options). notch = slider position of the size in the guest display driver's mode list, counted from the smallest (for the NitroOS guest with emulator patch 0022: 640x480=0, 800x600=1, 1024x600=2, 1024x768=3, 1152x864=4, 1280x720=5, 1280x768=6, 1280x960=7, 1280x1024=8). List only sizes that ran end to end; remove the key to offer none.",
+  "list": [
+   {
+    "w": 1024,
+    "h": 768,
+    "notch": 3,
+    "def": true
+   },
+   {
+    "w": 1152,
+    "h": 864,
+    "notch": 4
+   },
+   {
+    "w": 1280,
+    "h": 1024,
+    "notch": 8
+   },
+   {
+    "w": 1024,
+    "h": 600,
+    "notch": 2
+   },
+   {
+    "w": 800,
+    "h": 600,
+    "notch": 1
+   },
+   {
+    "w": 640,
+    "h": 480,
+    "notch": 0
+   }
+  ]
  }
 }

@@ -1,0 +1,8 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 Tomas Srnka <tomas.srnka@gmail.com> */
+/* res.css: the screen size choice (Options) and the overlay while the PC changes its size */
+.opts .seg.seg-res { max-width: 440px; margin-top: 6px; }
+.opts .seg.seg-res button { color: var(--fg); font-size: 12.5px; padding: 0 4px; }
+#resbusy { position: absolute; inset: 0; background: rgba(8,12,30,.38); display: flex; align-items: center; justify-content: center; z-index: 5; pointer-events: auto; cursor: progress; border-radius: 8px; }
+#resbusy p { margin: 0; background: rgba(14,18,42,.92); border: 1px solid rgba(255,255,255,.18); border-radius: 14px; padding: 12px 18px; max-width: min(92%, 440px); text-align: center; font-size: 14px; box-shadow: 0 16px 40px rgba(0,0,0,.5); }
+#resbusy[hidden] { display: none; }

@@ -158,7 +158,7 @@
     clearInterval(tick);
     show("loading", false); show("app", true); document.body.classList.add("app-on");
     running = true; fit(); $("screen").focus();
-    N.afterReady = warmup();
+    N.afterReady = warmup(); N.afterReady.then(() => { if (N.res) N.res.apply(); });   // a chosen screen size is set after the warm-up (js/res.js)
     status(state ? "Resumed your saved session." : "Started from the initial state.");
     refreshSessionUi();
   }
@@ -195,6 +195,7 @@
 
   // ---------- keyboard ----------
   function sendKey(code, down) { if (!running || blocked) return; if (code === "NumLock" && down) numToggle(); if (down) pressed.add(code); else pressed.delete(code); A.sendKey(code, down); }
+  N.inputBlock = on => { blocked = on; if (on) releaseAllKeys(); };   // js/res.js holds the visitor's input while the PC changes its screen size
   function releaseAllKeys() { for (const c of Array.from(pressed)) sendKey(c, false); if (N.oskCtl) N.oskCtl.releaseAll(); }
   // Alt+numpad entry: the characters of the Windows ANSI code page (cp1252) that the US keyboard lacks (a-umlaut, sharp s, e-acute, s-caron, euro ...) are typed as Alt+0ddd on the numpad.
   // It needs NumLock on in the guest; the page keeps a model of the guest's NumLock (config emulator.guest_numlock, default off: the image boots with it off), turns it on for the

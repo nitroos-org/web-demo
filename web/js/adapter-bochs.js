@@ -99,6 +99,14 @@
       A.timing.unzstdMs = (A.timing.unzstdMs || 0) + t1 - t; A.timing.shaMs = (A.timing.shaMs || 0) + performance.now() - t1;
       return b;
     }
+    // Decode ahead: the start download hands over each zstd file (the saved PC) as soon as it is complete; it is unpacked and
+    // checked here exactly as in A.start (same length and sha256 check, same error on a mismatch) while the disk pieces the start needs still
+    // download, and A.start takes the result instead of reading the file back and decoding it then. Measured at 20 Mbit/s: the
+    // decode and check took 0.71 s (Chromium) / 0.76 s (Firefox) after the start download, and the pieces after the saved PC take 1.2 s.
+    // Once A.start has begun nothing new is decoded ahead (a "Skip pre-load" start reads the file itself, as before).
+    const pre = new Map(); pre.started = false;
+    N.preUnpack = (url, b) => { const f = files.find(x => x.url === url); if (!f || !f.zstd || pre.started || pre.has(url)) return false;
+      pre.ran = true; const p = unpack(f, b); p.catch(() => {}); pre.set(url, p); return true; };
     // Piece service: the worker posts { type: 'piece', i } and blocks; the answer goes into a shared buffer (Int32 state, length,
     // HTTP status; bytes from offset 16). A piece that fails is tried 3 times (1 s, 3 s apart) before the worker gets the error.
     // A piece the wrapper's fetch rejects as damaged (reason "checksum": it already downloaded it twice and told the page) is not
@@ -157,10 +165,11 @@
     A.start = async function () {
       if (W) { try { W.terminate(); } catch (e) {} W = null; }              // Try again on the page: a fresh worker
       stopped = false; buf = null; q = 0; A.screenSize = null;
-      A.timing = { t0: performance.now() };
+      { const old = A.timing || {}; A.timing = { t0: performance.now() }; if (pre.ran) { pre.ran = false; A.timing.preDecode = true; for (const k of ['unzstdMs', 'shaMs', 'unzstdWorker']) if (old[k] !== undefined) A.timing[k] = old[k]; } }
+      pre.started = true;
       const bufs = []; let wasm = null, pack = null, packDir = '/st', workerSrc = null, scriptSrc = null;
       for (const f of files) {
-        const b = await unpack(f, await fetchBuf(f));
+        const p = pre.get(f.url); pre.delete(f.url); const b = p ? await p : await unpack(f, await fetchBuf(f));
         if (f.role === 'wasm') wasm = b; else if (f.pack) { pack = b; packDir = f.pack; } else if (f.fs) bufs.push({ fs: f.fs, buf: b });
         else if (f.role === 'worker') workerSrc = b; else if (f.role === 'script') scriptSrc = b;
       }
@@ -371,7 +380,8 @@
   async function filesAll() {
     for (const f of FS.list) { if (FS.done.has(f.url)) continue;
       for (let k = 0; ; k++) { try { const r = await window.fetch(f.url); if (!r.ok) throw new Error('HTTP ' + r.status); const rd = r.body.getReader(); FS.part = 0;
-          for (;;) { const { done, value } = await rd.read(); if (done) break; FS.part += value.byteLength; }
+          const keep = f.zstd && N.preUnpack ? [] : null; for (;;) { const { done, value } = await rd.read(); if (done) break; FS.part += value.byteLength; if (keep) keep.push(value); }
+          if (keep) { const out = new Uint8Array(FS.part); let o = 0; for (const c of keep) { out.set(c, o); o += c.length; } N.preUnpack(f.url, out.buffer); }   /* decode ahead (see unpack) */
           FS.part = 0; FS.done.add(f.url); FS.doneBytes += f.bytes || 0; ui(); break; } catch (e) { FS.part = 0; if (k > 5) throw e; await sleep0(2000); } } }
   }
   const allBytes = () => FS.bytes + PF.totalBytes, haveBytes = () => FS.doneBytes + Math.min(FS.part, 1e12) + PF.doneBytes;

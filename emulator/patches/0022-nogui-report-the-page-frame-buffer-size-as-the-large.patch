@@ -1,0 +1,48 @@
+From e729d833414b1715492f3c44d726c7ccfce89556 Mon Sep 17 00:00:00 2001
+From: Tomas Srnka <tomas.srnka@gmail.com>
+Date: Fri, 11 Dec 2026 11:04:05 +0000
+Subject: [PATCH] nogui: report the page frame buffer size as the largest
+ display mode
+
+The base class reports 1024x768 as the display limit, so the guest's
+Bochs display driver offered no larger mode although the page frame
+buffer of this front end takes up to 1280x1024. Report NITRO_MAXW x
+NITRO_MAXH x 32 instead. The guest reads the limit when its display
+driver starts, so a saved state made before this change keeps its old
+mode list.
+---
+ bochs/gui/nogui.cc | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/bochs/gui/nogui.cc b/bochs/gui/nogui.cc
+index 4ebe61cde..cc68de503 100644
+--- a/bochs/gui/nogui.cc
++++ b/bochs/gui/nogui.cc
+@@ -38,6 +38,7 @@ public:
+   DECLARE_GUI_VIRTUAL_METHODS()
+   virtual Bit8u *graphics_tile_get(unsigned x, unsigned y, unsigned *w, unsigned *h);
+   virtual void graphics_tile_update_in_place(unsigned x, unsigned y, unsigned w, unsigned h);
++  virtual void get_capabilities(Bit16u *xres, Bit16u *yres, Bit16u *bpp);
+ #if BX_SHOW_IPS
+   void show_ips(Bit32u ips_count);
+ #endif
+@@ -107,6 +108,16 @@ struct nitro_fb_hdr {
+ };
+ #define NITRO_MAXW 1280
+ #define NITRO_MAXH 1024
++
++// The largest screen the guest may set: the page's frame buffer (NITRO_MAXW x NITRO_MAXH, 32 bits per pixel). The base class
++// reports 1024x768, and the guest's Bochs display driver offers no mode above what the card reports, although this frame buffer
++// and the page take any size up to the maximum. The guest reads the limit when its driver starts (at boot).
++void bx_nogui_gui_c::get_capabilities(Bit16u *xres, Bit16u *yres, Bit16u *bpp)
++{
++  *xres = NITRO_MAXW;
++  *yres = NITRO_MAXH;
++  *bpp = 32;
++}
+ #define NITRO_QLEN 256
+ struct nitro_inq {
+   volatile Bit32u head, tail;
+-- 
+2.47.3
+

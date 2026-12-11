@@ -32,6 +32,7 @@ in this directory are ours (see `../LICENSE`). Apply the series with `git am` (t
 | 0019 | compare the frame buffer with its shadow copy 8 bytes at a time and copy only the parts that changed |
 | 0020 | 32-bit VBE screen update: write only the pixels that changed, and post no new frame when no pixel changed |
 | 0021 | the screen update and the page take turns on the shared frame (two header words), so the page never copies a half-written update |
+| 0022 | nogui reports its frame buffer size (1280x1024, 32 bpp) as the display limit, so the guest offers the larger modes (a new saved state is needed) |
 
 Files:
 

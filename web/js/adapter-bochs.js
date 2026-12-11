@@ -378,7 +378,9 @@
   const allDone = () => PF.state === 'ready' && FS.list.every(f => FS.done.has(f.url)) && PF.order.every(x => PF.done.has(x));
   // Start after the HOT SET (cfg.start_after_hot): the start files plus the disk pieces every desktop and Start-menu program reads (hot.json, traced),
   // then the system starts and the rest of the disk loads in the background (slim bar). Everything that follows a program start is then in the browser.
-  const hotIdx = () => PF.order.slice(0, PF.hotCount || 0);
+  // emulator.start_after_hot_count (optional): the start waits only for the first N pieces of the hot list (for example what the desktop
+  // and the Start menu read, from the traced list); the rest of the hot list still loads first, in the background, before the rest of the disk.
+  const hotIdx = () => PF.order.slice(0, Math.min(PF.hotCount || 0, (N.app && N.app.cfg && N.app.cfg.emulator && N.app.cfg.emulator.start_after_hot_count) || PF.hotCount || 0));
   const hotBytes = () => hotIdx().reduce((a, x) => a + (PF.sizes[x] || 0), 0), hotHave = () => hotIdx().reduce((a, x) => a + (PF.done.has(x) ? PF.sizes[x] || 0 : 0), 0);
   const filesDone = () => FS.list.every(f => FS.done.has(f.url));
   const hotFirst = () => !!(N.app && N.app.cfg && N.app.cfg.emulator && N.app.cfg.emulator.start_after_hot) && (PF.hotCount || 0) > 0;
@@ -425,7 +427,7 @@
       now.onclick = ev => { ev.preventDefault(); now.hidden = true; goStart(); }; barStart.now = now;
       const box = el('div', 'margin:8px 0'); box.id = 'dl-box'; barStart.w.id = 'dl-bar'; barStart.t.id = 'dl-text'; box.append(info, barStart.w, now); intro.appendChild(box); }
     if (barStart) {
-      barStart.info.textContent = complete ? (allDone() ? 'Everything is already in this browser: Start opens the system at once.' : `Start opens the system at once; the rest (${restMB} MB) keeps loading in the background.`) : (hotFirst() ? `Start downloads ${fmtMB(tot - have)} MB (the emulator, the saved PC and what the programs need), opens the system, then loads the rest (${restMB} MB) in the background. All of it stays in this browser for the next visit.` : `Start downloads ${fmtMB(tot - have)} MB (the emulator, the saved PC and the whole disk; kept in this browser for the next visit), then opens the system by itself.`);
+      barStart.info.textContent = complete ? (allDone() ? 'Everything is already in this browser: Start opens the system at once.' : `Start opens the system at once; the rest (${restMB} MB) keeps loading in the background.`) : (hotFirst() ? `Start downloads ${fmtMB(tot - have)} MB (the emulator, the saved PC and what the desktop and the Start menu need), opens the system, then loads the rest (${restMB} MB) in the background. All of it stays in this browser for the next visit.` : `Start downloads ${fmtMB(tot - have)} MB (the emulator, the saved PC and the whole disk; kept in this browser for the next visit), then opens the system by itself.`);
       barStart.info.hidden = !!dl; barStart.w.hidden = !dl; barStart.now.hidden = !dl || complete || PF.go;
       barStart.i.style.width = pct + '%'; if (dl && !PF.go) barStart.t.textContent = 'Downloading: ' + line; }
     const stage = document.getElementById('stagewrap'), dpct = PF.totalBytes ? Math.min(100, 100 * PF.doneBytes / PF.totalBytes) : 0, dcomplete = PF.order.every(x => PF.done.has(x));

@@ -45,6 +45,7 @@
   "guest_numlock": true,
   "prefetch": true,
   "start_after_hot": false,
+  "start_after_hot_count": 0,
   "hot_url": "disk/hot.json",
   "disk_manifest": "disk/pieces-v3.json",
   "adapter": "bochs",

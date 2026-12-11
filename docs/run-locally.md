@@ -70,7 +70,9 @@ python3 -I emulator/tools/mkpieces.py disk.raw PIECES        # PIECES/N.bin.gz, 
 
 *Checked: output format compared with the pieces index of the live demo (key order, `piece_sha256` rule) and run on a synthetic image.*
 `hot.json` (piece numbers to fetch first) is optional; record one from a traced start if you want the page's "start after the hot set" mode
-(`emulator.start_after_hot`).
+(`emulator.start_after_hot`). With `emulator.start_after_hot_count` set to N (0 or absent = the whole list), the start waits only for
+the first N pieces of the hot list, for example up to the point where the traced start has opened the Start menu; the rest of the hot
+list still loads first, in the background. For the demo image this cut the download before the start from 32 MB to 22 MB.
 
 ## 5. Assemble
 
